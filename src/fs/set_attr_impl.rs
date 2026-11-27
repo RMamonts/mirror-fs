@@ -45,7 +45,7 @@ impl set_attr::SetAttr for MirrorFS {
             }
         }
 
-        if let Err(error) = Self::apply_set_attr(&path, &args.new_attr) {
+        if let Err(error) = self.apply_set_attr(&path, &args.new_attr, cred) {
             return Err(set_attr::Fail { error, wcc_data: Self::wcc_data(&path, before) });
         }
 
