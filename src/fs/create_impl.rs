@@ -52,7 +52,7 @@ impl create::Create for MirrorFS {
         child_path.push(args.object.name.as_str());
         let existed = std::fs::symlink_metadata(&child_path).is_ok();
 
-        let apply_attr = match &args.how {
+        let (apply_attr, created) = match &args.how {
             create::How::Unchecked(attr) => {
                 if !existed {
                     if let Err(error) = OpenOptions::new()
@@ -68,7 +68,7 @@ impl create::Create for MirrorFS {
                         });
                     }
                 }
-                attr
+                (attr, !existed)
             }
             create::How::Guarded(attr) => {
                 if existed {
@@ -85,12 +85,13 @@ impl create::Create for MirrorFS {
                         wcc_data: Self::wcc_data(&dir_path, before),
                     });
                 }
-                attr
+                (attr, true)
             }
             create::How::Exclusive(ref verifier) => {
                 match OpenOptions::new().write(true).create_new(true).open(&child_path).await {
                     Ok(_) => {
                         Self::store_exclusive_verifier(&child_path, &verifier.0);
+                        (&DEFAULT_SET_ATTR, true)
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         if !Self::check_exclusive_verifier(&child_path, &verifier.0) {
@@ -99,6 +100,7 @@ impl create::Create for MirrorFS {
                                 wcc_data: Self::wcc_data(&dir_path, before),
                             });
                         }
+                        (&DEFAULT_SET_ATTR, false)
                     }
                     Err(error) => {
                         return Err(create::Fail {
@@ -107,10 +109,14 @@ impl create::Create for MirrorFS {
                         });
                     }
                 }
-                &DEFAULT_SET_ATTR
             }
         };
 
+        if created {
+            if let Err(error) = self.chown_to_caller(&dir_path, &child_path, cred) {
+                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            }
+        }
         if let Err(error) = Self::apply_set_attr(&child_path, apply_attr) {
             return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
         }
