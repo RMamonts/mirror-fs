@@ -3,4 +3,3 @@
 basic/test6
 lock/tlock64
 lock/tlocklfs
-special/op_chmod
