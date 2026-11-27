@@ -43,7 +43,7 @@ impl mk_dir::MkDir for MirrorFS {
                 new_attr.mode = Some(mode | 0o2000);
             }
         }
-        if let Err(error) = Self::apply_set_attr(&child_path, &new_attr) {
+        if let Err(error) = self.apply_set_attr(&child_path, &new_attr, cred) {
             return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() });
         }
         let attr = match Self::metadata(&child_path) {

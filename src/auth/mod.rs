@@ -63,6 +63,16 @@ pub trait Authorizer: std::fmt::Debug + Send + Sync {
     /// `parent` directory?
     fn sticky_allows(&self, cred: &Credentials, parent: &file::Attr, victim_uid: u32) -> bool;
 
+    /// May the caller change the owner to `uid` and/or the group to `gid`
+    /// (`None` leaves it unchanged) of the object described by `attr`?
+    fn chown_allows(
+        &self,
+        cred: &Credentials,
+        attr: &file::Attr,
+        uid: Option<u32>,
+        gid: Option<u32>,
+    ) -> bool;
+
     /// The advisory `ACCESS3` mask granted on `attr` among `requested`.
     fn access3(
         &self,
