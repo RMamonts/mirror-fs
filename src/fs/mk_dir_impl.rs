@@ -1,3 +1,5 @@
+use std::os::linux::fs::MetadataExt;
+
 use tokio::fs;
 
 use nfs_mamont::auth::Credential;
@@ -30,7 +32,18 @@ impl mk_dir::MkDir for MirrorFS {
                 dir_wcc: dir.wcc_data(),
             });
         }
-        if let Err(error) = Self::apply_set_attr(&child_path, &args.attr) {
+        if let Err(error) = self.chown_to_caller(&dir.path, &child_path, cred) {
+            return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() });
+        }
+        // A directory created inside a set-group-ID directory inherits the
+        // set-group-ID bit; keep it when applying the requested mode, which would otherwise clear it.
+        let mut new_attr = args.attr;
+        if let (Some(mode), Ok(parent)) = (new_attr.mode, Self::metadata(&dir.path)) {
+            if parent.st_mode() & 0o2000 != 0 {
+                new_attr.mode = Some(mode | 0o2000);
+            }
+        }
+        if let Err(error) = Self::apply_set_attr(&child_path, &new_attr) {
             return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() });
         }
         let attr = match Self::metadata(&child_path) {

@@ -32,6 +32,9 @@ impl symlink::Symlink for MirrorFS {
                 });
             }
         }
+        if let Err(error) = self.chown_to_caller(&dir.path, &link_path, cred) {
+            return Err(symlink::Fail { error, dir_wcc: dir.wcc_data() });
+        }
 
         let attr = match Self::metadata(&link_path) {
             Ok(meta) => self.attr_from_metadata(&meta),
