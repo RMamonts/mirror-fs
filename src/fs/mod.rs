@@ -193,6 +193,49 @@ impl MirrorFS {
         }
     }
 
+    /// Changes ownership of `path` without following a final symlink
+    /// (NFS operations name the object itself, not its target).
+    fn lchown(path: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<(), vfs::Error> {
+        std::os::unix::fs::lchown(path, uid, gid).map_err(|error| Self::io_error_to_vfs(&error))
+    }
+
+    /// Whether the server process can act as the superuser on the backing
+    /// file system (needed to give objects away or create device nodes).
+    fn server_is_privileged() -> bool {
+        // SAFETY: geteuid(2) has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// Owner and group for an object created by `caller` in a directory with
+    /// metadata `parent`: the caller's uid, and the caller's gid unless the
+    /// parent is set-group-ID, in which case the group is inherited from it
+    /// (Linux `inode_init_owner()`).
+    pub(crate) fn new_object_owner(caller: &auth::Credentials, parent: &Metadata) -> (u32, u32) {
+        let gid = if parent.mode() & 0o2000 != 0 { parent.gid() } else { caller.gid };
+        (caller.uid, gid)
+    }
+
+    /// Sets ownership of an object freshly created in `parent` so that it
+    /// reflects the NFS client's credentials rather than the server process
+    /// identity (see [`Self::new_object_owner`]).
+    ///
+    /// When mirror-fs itself runs unprivileged it cannot give files away; the
+    /// object then stays owned by the server user instead of failing the create.
+    fn chown_to_caller(
+        &self,
+        parent: &Path,
+        path: &Path,
+        caller: &Credential,
+    ) -> Result<(), vfs::Error> {
+        let creds = self.credentials(caller);
+        let parent_meta = Self::metadata(parent)?;
+        let (uid, gid) = Self::new_object_owner(&creds, &parent_meta);
+        match Self::lchown(path, Some(uid), Some(gid)) {
+            Err(vfs::Error::Permission) if !Self::server_is_privileged() => Ok(()),
+            result => result,
+        }
+    }
+
     async fn remove_cached_path(&self, path: &Path) {
         self.fsmap.write().await.remove_path(path);
     }
@@ -216,6 +259,18 @@ impl MirrorFS {
             Some(libc::ENOTEMPTY) => return vfs::Error::NotEmpty,
             Some(libc::EISDIR) => return vfs::Error::IsDir,
             Some(libc::ENOTDIR) => return vfs::Error::NotDir,
+            // `std::io::ErrorKind` collapses EPERM and EACCES into
+            // `PermissionDenied`; NFS distinguishes NFS3ERR_PERM (not owner)
+            // from NFS3ERR_ACCES (permission bits), so recover the distinction.
+            Some(libc::EPERM) => return vfs::Error::Permission,
+            Some(libc::EACCES) => return vfs::Error::Access,
+            Some(libc::EOPNOTSUPP) => return vfs::Error::NotSupported,
+            Some(libc::ENAMETOOLONG) => return vfs::Error::NameTooLong,
+            Some(libc::ELOOP) => return vfs::Error::IO,
+            Some(libc::EXDEV) => return vfs::Error::XDev,
+            Some(libc::ENOSPC) => return vfs::Error::NoSpace,
+            Some(libc::EDQUOT) => return vfs::Error::QuotaExceeded,
+            Some(libc::EFBIG) => return vfs::Error::FileTooLarge,
             _ => {}
         }
 
