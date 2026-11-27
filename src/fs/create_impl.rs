@@ -117,7 +117,7 @@ impl create::Create for MirrorFS {
                 return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
             }
         }
-        if let Err(error) = Self::apply_set_attr(&child_path, apply_attr) {
+        if let Err(error) = self.apply_set_attr(&child_path, apply_attr, cred) {
             return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
         }
 

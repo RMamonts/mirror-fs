@@ -396,9 +396,25 @@ impl MirrorFS {
         stored_sec == expected_sec && stored_nsec == expected_nsec
     }
 
-    fn apply_set_attr(path: &Path, new_attr: &set_attr::NewAttr) -> Result<(), vfs::Error> {
+    fn apply_set_attr(
+        &self,
+        path: &Path,
+        new_attr: &set_attr::NewAttr,
+        cred: &Credential,
+    ) -> Result<(), vfs::Error> {
+        // Ownership goes first: on a non-directory the kernel clears
+        // set-user/group-ID on chown, and an explicitly requested mode must win.
         if new_attr.uid.is_some() || new_attr.gid.is_some() {
-            return Err(vfs::Error::InvalidArgument);
+            let attr = Self::attr_from_metadata(&Self::metadata(path)?);
+            if !self.authorizer.chown_allows(
+                &self.credentials(cred),
+                &attr,
+                new_attr.uid,
+                new_attr.gid,
+            ) {
+                return Err(vfs::Error::Permission);
+            }
+            Self::lchown(path, new_attr.uid, new_attr.gid)?;
         }
 
         if let Some(mode) = new_attr.mode {

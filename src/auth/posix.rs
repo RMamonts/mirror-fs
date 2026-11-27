@@ -54,6 +54,16 @@ impl Authorizer for PosixAuthorizer {
         sticky_allows(cred, parent, victim_uid)
     }
 
+    fn chown_allows(
+        &self,
+        cred: &Credentials,
+        attr: &file::Attr,
+        uid: Option<u32>,
+        gid: Option<u32>,
+    ) -> bool {
+        chown_allows(cred, attr, uid, gid)
+    }
+
     fn access3(
         &self,
         cred: &Credentials,
@@ -125,6 +135,23 @@ fn sticky_allows(cred: &Credentials, parent: &file::Attr, victim_uid: u32) -> bo
         || cred.privileged
         || cred.uid == parent.uid
         || cred.uid == victim_uid
+}
+
+/// Ownership-change check (Linux `chown_ok()` / `chgrp_ok()`).
+///
+/// Privileged root may set any owner and group. Otherwise the caller must own
+/// the object, may only "change" the owner to itself, and may only change the
+/// group to the current one or to one of the caller's own groups.
+fn chown_allows(cred: &Credentials, attr: &file::Attr, uid: Option<u32>, gid: Option<u32>) -> bool {
+    if cred.privileged {
+        return true;
+    }
+    let owner = cred.uid == attr.uid;
+    let uid_ok = uid.map_or(true, |uid| owner && uid == attr.uid);
+    let gid_ok = gid.map_or(true, |gid| {
+        owner && (gid == attr.gid || gid == cred.gid || cred.groups.contains(&gid))
+    });
+    uid_ok && gid_ok
 }
 
 /// The advisory `ACCESS3` mask granted on `attr` among `requested`.
