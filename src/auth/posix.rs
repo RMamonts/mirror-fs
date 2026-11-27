@@ -64,6 +64,14 @@ impl Authorizer for PosixAuthorizer {
         chown_allows(cred, attr, uid, gid)
     }
 
+    fn owns(&self, cred: &Credentials, attr: &file::Attr) -> bool {
+        cred.privileged || cred.uid == attr.uid
+    }
+
+    fn chmod_mode(&self, cred: &Credentials, gid: u32, mode: u32) -> u32 {
+        chmod_mode(cred, gid, mode)
+    }
+
     fn access3(
         &self,
         cred: &Credentials,
@@ -148,10 +156,21 @@ fn chown_allows(cred: &Credentials, attr: &file::Attr, uid: Option<u32>, gid: Op
     }
     let owner = cred.uid == attr.uid;
     let uid_ok = uid.map_or(true, |uid| owner && uid == attr.uid);
-    let gid_ok = gid.map_or(true, |gid| {
-        owner && (gid == attr.gid || gid == cred.gid || cred.groups.contains(&gid))
-    });
+    let gid_ok = gid.map_or(true, |gid| owner && (gid == attr.gid || in_group(cred, gid)));
     uid_ok && gid_ok
+}
+
+/// Mode change check: an unprivileged caller who isn't a member of the object's group `gid` silently loses `S_ISGID`.
+fn chmod_mode(cred: &Credentials, gid: u32, mode: u32) -> u32 {
+    if cred.privileged || in_group(cred, gid) {
+        mode
+    } else {
+        mode & !0o2000
+    }
+}
+
+fn in_group(cred: &Credentials, gid: u32) -> bool {
+    cred.gid == gid || cred.groups.contains(&gid)
 }
 
 /// The advisory `ACCESS3` mask granted on `attr` among `requested`.

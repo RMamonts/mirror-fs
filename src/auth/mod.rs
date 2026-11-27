@@ -73,6 +73,14 @@ pub trait Authorizer: std::fmt::Debug + Send + Sync {
         gid: Option<u32>,
     ) -> bool;
 
+    /// May the caller act as the owner of the object described by `attr`
+    /// (change its mode, set its times to explicit values)?
+    fn owns(&self, cred: &Credentials, attr: &file::Attr) -> bool;
+
+    /// The mode actually applied when the caller changes the mode of an object
+    /// with group `gid` to `mode`.
+    fn chmod_mode(&self, cred: &Credentials, gid: u32, mode: u32) -> u32;
+
     /// The advisory `ACCESS3` mask granted on `attr` among `requested`.
     fn access3(
         &self,
