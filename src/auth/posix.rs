@@ -41,6 +41,16 @@ impl Authorizer for PosixAuthorizer {
     }
 
     fn allows(&self, cred: &Credentials, attr: &file::Attr, access: Access) -> bool {
+        // Owner override (nfsd's `NFSD_MAY_OWNER_OVERRIDE`): the owner may always
+        // read and write the data of its own file. The client checked the mode
+        // when the file was opened, which may have been `open(O_CREAT, 0444)`, and
+        // the owner could chmod it anyway. ACCESS3 doesn't get the override.
+        if cred.uid == attr.uid
+            && !matches!(attr.file_type, file::Type::Directory)
+            && matches!(access, Access::Read | Access::Modify)
+        {
+            return true;
+        }
         let required = match access {
             Access::Read => MODE_READ,
             Access::Search => MODE_EXEC,
@@ -122,16 +132,13 @@ fn mode_allows(cred: &Credentials, attr: &file::Attr, required: u32) -> bool {
     (select_class_bits(cred, attr) & required) == required
 }
 
-/// Privileged (un-squashed) root may act as any class, so it effectively holds
-/// the *union* of the owner, group and other bits: a right still grants nothing
-/// if no class sets that bit anywhere. Directory `X` (traversal) is always
-/// allowed; executing a regular file still requires a real execute bit.
+/// Privileged (un-squashed) root may read and write anything and search any
+/// directory, as with `CAP_DAC_OVERRIDE` locally; executing a non-directory
+/// still requires at least one execute bit.
 fn privileged_mode_allows(attr: &file::Attr, required: u32) -> bool {
-    if (required & MODE_EXEC) != 0 && matches!(attr.file_type, file::Type::Directory) {
-        return true;
-    }
-    let union = (attr.mode >> 6) | (attr.mode >> 3) | attr.mode;
-    (union & required) == required
+    (required & MODE_EXEC) == 0
+        || matches!(attr.file_type, file::Type::Directory)
+        || (attr.mode & 0o111) != 0
 }
 
 /// Sticky-bit (`S_ISVTX`) ownership check for unlink/rmdir/rename.
