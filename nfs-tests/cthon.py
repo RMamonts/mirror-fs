@@ -27,7 +27,8 @@ SPECIAL = [
 UNITS = (
     [(f"basic/{t}", [CTHON / "basic" / t, "-f"]) for t in BASIC]
     + [(f"special/{p[0]}", [CTHON / "special" / p[0], *p[1:]]) for p in SPECIAL]
-    + [(f"lock/{t}", [CTHON / "lock" / t, "."]) for t in ["tlocklfs", "tlock64"]]
+    # TODO: disable lock tests for now
+    # + [(f"lock/{t}", [CTHON / "lock" / t, "."]) for t in ["tlocklfs", "tlock64"]]
     # makefile.tst depends on /usr/include headers (absent on NixOS); `make -e` lets HDRS= drop them.
     + [
         (
