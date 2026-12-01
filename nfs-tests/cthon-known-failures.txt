@@ -1,5 +1,4 @@
 # cthon04 programs known to fail on mirror-fs.
 # Regenerate with `nfs-tests/cthon.sh --update`.
-basic/test6
 lock/tlock64
 lock/tlocklfs
