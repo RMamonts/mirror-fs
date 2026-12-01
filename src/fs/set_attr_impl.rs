@@ -52,6 +52,12 @@ impl set_attr::SetAttr for MirrorFS {
         if let Err(error) = self.apply_set_attr(&path, &new_attr, cred) {
             return Err(set_attr::Fail { error, wcc_data: Self::wcc_data(&path, before) });
         }
+        // An explicitly requested mode wins over dropping set-user/group-ID.
+        if new_attr.size.is_some() && new_attr.mode.is_none() {
+            if let Err(error) = self.kill_suid(&path, &current_attr, cred) {
+                return Err(set_attr::Fail { error, wcc_data: Self::wcc_data(&path, before) });
+            }
+        }
 
         Ok(set_attr::Success { wcc_data: Self::wcc_data(&path, before) })
     }
