@@ -132,12 +132,6 @@ chmod/11.t 104
 chmod/11.t 105
 chmod/11.t 106
 chmod/11.t 108
-chmod/12.t 3
-chmod/12.t 4
-chmod/12.t 7
-chmod/12.t 8
-chmod/12.t 11
-chmod/12.t 12
 chown/00.t 34
 chown/00.t 35
 chown/00.t 36

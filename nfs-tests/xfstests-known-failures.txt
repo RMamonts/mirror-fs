@@ -1,8 +1,5 @@
 # xfstests known to fail on mirror-fs.
 # Regenerate with `nfs-tests/xfstests.sh --update [check args]`.
-generic/126
-generic/193
-generic/355
 generic/452
 generic/471
 generic/598
