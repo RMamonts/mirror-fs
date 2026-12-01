@@ -51,6 +51,13 @@ impl Authorizer for PosixAuthorizer {
         {
             return true;
         }
+        // nfsd allows read access to binaries even when mode 111
+        if access == Access::Read
+            && matches!(attr.file_type, file::Type::Regular)
+            && mode_allows(cred, attr, MODE_EXEC)
+        {
+            return true;
+        }
         let required = match access {
             Access::Read => MODE_READ,
             Access::Search => MODE_EXEC,
