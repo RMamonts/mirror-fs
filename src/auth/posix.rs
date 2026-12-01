@@ -89,6 +89,10 @@ impl Authorizer for PosixAuthorizer {
         chmod_mode(cred, gid, mode)
     }
 
+    fn mode_after_write(&self, cred: &Credentials, attr: &file::Attr) -> u32 {
+        mode_after_write(cred, attr)
+    }
+
     fn access3(
         &self,
         cred: &Credentials,
@@ -181,6 +185,19 @@ fn chmod_mode(cred: &Credentials, gid: u32, mode: u32) -> u32 {
     } else {
         mode & !0o2000
     }
+}
+
+/// Write/truncate check: an unprivileged writer of a regular file loses `S_ISUID`, and `S_ISGID`
+/// too if the file is group-executable or the writer isn't a member of its group.
+fn mode_after_write(cred: &Credentials, attr: &file::Attr) -> u32 {
+    if cred.privileged || !matches!(attr.file_type, file::Type::Regular) {
+        return attr.mode;
+    }
+    let mut mode = attr.mode & !0o4000;
+    if (mode & 0o010) != 0 || !in_group(cred, attr.gid) {
+        mode &= !0o2000;
+    }
+    mode
 }
 
 fn in_group(cred: &Credentials, gid: u32) -> bool {
