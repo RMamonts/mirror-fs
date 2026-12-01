@@ -1,7 +1,8 @@
 use std::fs as stdfs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
+use nfs_mamont::auth::{AuthSysParams, Credential};
 use nfs_mamont::consts::nfsv3::NFS3_CREATEVERFSIZE;
 use nfs_mamont::vfs;
 use nfs_mamont::vfs::commit;
@@ -188,29 +189,56 @@ async fn mk_dir_creates_directory_and_applies_mode() {
 }
 
 #[tokio::test]
-async fn mk_node_handles_all_types_as_unsupported() {
+async fn mk_node_creates_fifo_and_socket_and_restricts_devices() {
     let ctx = TestContext::new();
     let root = ctx.root_handle().await;
 
     for (what, name) in [
-        (mk_node::What::Char(default_new_attr(), file::Device { major: 0, minor: 0 }), "node-char"),
-        (
-            mk_node::What::Block(default_new_attr(), file::Device { major: 0, minor: 0 }),
-            "node-block",
-        ),
-        (mk_node::What::Socket(default_new_attr()), "node-socket"),
-        (mk_node::What::Fifo(default_new_attr()), "node-fifo"),
+        (mk_node::What::Fifo(sized_attr(Some(0o640), None)), "node-fifo"),
+        (mk_node::What::Socket(sized_attr(Some(0o640), None)), "node-socket"),
     ] {
-        let err = expect_err(
+        let success = expect_ok(
             mk_node::MkNode::mk_node(
                 &ctx.fs,
                 mk_node::Args { object: dir_op(root.clone(), name), what },
                 &cred(),
             )
             .await,
-            &format!("mk_node {name} should be unsupported"),
+            &format!("mk_node {name} should succeed"),
         );
-        assert_eq!(err.error, vfs::Error::NotSupported);
+        assert!(success.file.is_some());
+        assert_wcc_present(&success.wcc_data);
+        let meta = stdfs::symlink_metadata(ctx.root_path().join(name)).unwrap();
+        assert!(meta.file_type().is_fifo() || meta.file_type().is_socket());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+    }
+
+    // Device nodes need privileges, even in a directory the caller may write.
+    stdfs::set_permissions(ctx.root_path(), stdfs::Permissions::from_mode(0o777)).unwrap();
+    let user = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: 54321,
+        gid: 54321,
+        gids: Vec::new(),
+    });
+    for (what, name) in [
+        (mk_node::What::Char(default_new_attr(), file::Device { major: 1, minor: 3 }), "node-char"),
+        (
+            mk_node::What::Block(default_new_attr(), file::Device { major: 1, minor: 3 }),
+            "node-block",
+        ),
+    ] {
+        let err = expect_err(
+            mk_node::MkNode::mk_node(
+                &ctx.fs,
+                mk_node::Args { object: dir_op(root.clone(), name), what },
+                &user,
+            )
+            .await,
+            &format!("mk_node {name} should need privileges"),
+        );
+        assert_eq!(err.error, vfs::Error::Permission);
     }
 }
 
