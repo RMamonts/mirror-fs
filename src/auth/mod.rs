@@ -81,6 +81,10 @@ pub trait Authorizer: std::fmt::Debug + Send + Sync {
     /// with group `gid` to `mode`.
     fn chmod_mode(&self, cred: &Credentials, gid: u32, mode: u32) -> u32;
 
+    /// The mode the object described by `attr` must have after the caller
+    /// wrote to or truncated it (e.g. with set-user-ID dropped).
+    fn mode_after_write(&self, cred: &Credentials, attr: &file::Attr) -> u32;
+
     /// The advisory `ACCESS3` mask granted on `attr` among `requested`.
     fn access3(
         &self,
