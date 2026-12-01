@@ -1,5 +1,7 @@
+use std::ffi::CString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -195,6 +197,10 @@ impl MirrorFS {
 
     /// Changes ownership of `path` without following a final symlink
     /// (NFS operations name the object itself, not its target).
+    fn c_path(path: &Path) -> Result<CString, vfs::Error> {
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| vfs::Error::InvalidArgument)
+    }
+
     fn lchown(path: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<(), vfs::Error> {
         std::os::unix::fs::lchown(path, uid, gid).map_err(|error| Self::io_error_to_vfs(&error))
     }
@@ -307,10 +313,6 @@ impl MirrorFS {
         }
     }
 
-    fn system_time_from_file_time(time: file::Time) -> SystemTime {
-        UNIX_EPOCH + Duration::new(u64::from(time.seconds), time.nanos)
-    }
-
     fn same_time(left: file::Time, right: file::Time) -> bool {
         left.seconds == right.seconds && left.nanos == right.nanos
     }
@@ -343,7 +345,10 @@ impl MirrorFS {
             gid: meta.gid(),
             size: meta.size(),
             used: meta.blocks().saturating_mul(512),
-            device: file::Device { major: 0, minor: 0 },
+            device: file::Device {
+                major: libc::major(meta.rdev()),
+                minor: libc::minor(meta.rdev()),
+            },
             fs_id: meta.dev(),
             file_id: meta.ino(),
             atime: Self::time_from_unix(meta.atime(), meta.atime_nsec()),
@@ -439,6 +444,10 @@ impl MirrorFS {
         }
 
         if let Some(size) = new_attr.size {
+            // Opening a FIFO or a device node would block or reach the device.
+            if !Self::metadata(path)?.is_file() {
+                return Err(vfs::Error::InvalidArgument);
+            }
             let file = std::fs::OpenOptions::new()
                 .write(true)
                 .open(path)
@@ -449,28 +458,31 @@ impl MirrorFS {
         let needs_atime = !matches!(new_attr.atime, set_attr::SetTime::DontChange);
         let needs_mtime = !matches!(new_attr.mtime, set_attr::SetTime::DontChange);
         if needs_atime || needs_mtime {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .open(path)
-                .map_err(|error| Self::io_error_to_vfs(&error))?;
-            let meta = file.metadata().map_err(|error| Self::io_error_to_vfs(&error))?;
-            let current_attr = Self::attr_from_metadata(&meta);
-            let atime = match new_attr.atime {
+            // By path, without opening the object (see above) or following a symlink.
+            let timespec = |time: set_attr::SetTime| match time {
                 set_attr::SetTime::DontChange => {
-                    Self::system_time_from_file_time(current_attr.atime)
+                    libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }
                 }
-                set_attr::SetTime::ToServer => SystemTime::now(),
-                set_attr::SetTime::ToClient(time) => Self::system_time_from_file_time(time),
+                set_attr::SetTime::ToServer => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
+                set_attr::SetTime::ToClient(time) => libc::timespec {
+                    tv_sec: time.seconds.into(),
+                    tv_nsec: time.nanos.into(),
+                },
             };
-            let mtime = match new_attr.mtime {
-                set_attr::SetTime::DontChange => {
-                    Self::system_time_from_file_time(current_attr.mtime)
-                }
-                set_attr::SetTime::ToServer => SystemTime::now(),
-                set_attr::SetTime::ToClient(time) => Self::system_time_from_file_time(time),
+            let times = [timespec(new_attr.atime), timespec(new_attr.mtime)];
+            let path = Self::c_path(path)?;
+            // SAFETY: `path` is NUL-terminated and `times` holds two timespecs.
+            let result = unsafe {
+                libc::utimensat(
+                    libc::AT_FDCWD,
+                    path.as_ptr(),
+                    times.as_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
             };
-            let times = std::fs::FileTimes::new().set_accessed(atime).set_modified(mtime);
-            file.set_times(times).map_err(|error| Self::io_error_to_vfs(&error))?;
+            if result != 0 {
+                return Err(Self::io_error_to_vfs(&std::io::Error::last_os_error()));
+            }
         }
 
         Ok(())
