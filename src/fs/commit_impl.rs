@@ -1,4 +1,4 @@
-use tokio::fs::OpenOptions;
+use tokio::fs::File;
 
 use nfs_mamont::vfs::commit;
 
@@ -33,13 +33,10 @@ impl commit::Commit for MirrorFS {
             }
         }
 
-        let file = match OpenOptions::new().write(true).open(&path).await {
-            Ok(file) => file,
+        let file = match Self::open_regular(&path, std::fs::OpenOptions::new().write(true)) {
+            Ok(file) => File::from_std(file),
             Err(error) => {
-                return Err(commit::Fail {
-                    error: Self::io_error_to_vfs(&error),
-                    file_wcc: Self::wcc_data(&path, before),
-                });
+                return Err(commit::Fail { error, file_wcc: Self::wcc_data(&path, before) });
             }
         };
         if let Err(error) = file.sync_all().await {

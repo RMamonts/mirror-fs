@@ -19,8 +19,9 @@ use nfs_mamont::vfs::symlink;
 use nfs_mamont::vfs::write;
 
 use super::helpers::{
-    alloc_slice, assert_wcc_present, create_dir, cred, default_new_attr, dir_op, expect_err,
-    expect_ok, file_path, sized_attr, slice_from_bytes, slice_to_vec, write_file, TestContext,
+    alloc_slice, assert_wcc_present, create_dir, create_symlink, cred, default_new_attr, dir_op,
+    expect_err, expect_ok, file_path, sized_attr, slice_from_bytes, slice_to_vec, write_file,
+    TestContext,
 };
 
 #[tokio::test]
@@ -291,6 +292,95 @@ async fn set_attr_updates_size_and_honors_guard() {
     );
     assert_eq!(fail.error, vfs::Error::NotSync);
     assert_eq!(stdfs::metadata(ctx.root_path().join("file.txt")).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn set_attr_and_create_do_not_follow_symlinks() {
+    let ctx = TestContext::new();
+    // A file outside the export, reachable through a symlink inside it.
+    let outside = tempfile::tempdir().unwrap();
+    let target = write_file(outside.path(), "secret", b"secret");
+    stdfs::set_permissions(&target, stdfs::Permissions::from_mode(0o600)).unwrap();
+    create_symlink(ctx.root_path(), target.to_str().unwrap(), "link");
+    let dangling = outside.path().join("created");
+    create_symlink(ctx.root_path(), dangling.to_str().unwrap(), "dangling");
+    let root = ctx.root_handle().await;
+    let link = ctx.lookup_handle(root.clone(), "link").await;
+
+    // Mode changes on a symlink are ignored, as in nfsd.
+    expect_ok(
+        set_attr::SetAttr::set_attr(
+            &ctx.fs,
+            set_attr::Args {
+                file: link.clone(),
+                new_attr: sized_attr(Some(0o777), None),
+                guard: None,
+            },
+            &cred(),
+        )
+        .await,
+        "set_attr mode on a symlink should be ignored",
+    );
+    let fail = expect_err(
+        set_attr::SetAttr::set_attr(
+            &ctx.fs,
+            set_attr::Args { file: link, new_attr: sized_attr(None, Some(0)), guard: None },
+            &cred(),
+        )
+        .await,
+        "set_attr size on a symlink should fail",
+    );
+    assert_eq!(fail.error, vfs::Error::InvalidArgument);
+
+    // UNCHECKED create on an existing symlink must not open its target.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root.clone(), "link"),
+                how: create::How::Unchecked(sized_attr(Some(0o666), None)),
+            },
+            &cred(),
+        )
+        .await,
+        "unchecked create on a symlink should leave it alone",
+    );
+    let fail = expect_err(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root.clone(), "link"),
+                how: create::How::Unchecked(sized_attr(None, Some(0))),
+            },
+            &cred(),
+        )
+        .await,
+        "unchecked create truncating a symlink should fail",
+    );
+    assert_eq!(fail.error, vfs::Error::InvalidArgument);
+    assert!(stdfs::symlink_metadata(ctx.root_path().join("link"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    let target_meta = stdfs::metadata(&target).unwrap();
+    assert_eq!(target_meta.permissions().mode() & 0o7777, 0o600);
+    assert_eq!(stdfs::read(&target).unwrap(), b"secret");
+
+    // Nor create the target of a dangling one.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root, "dangling"),
+                how: create::How::Unchecked(default_new_attr()),
+            },
+            &cred(),
+        )
+        .await,
+        "unchecked create on a dangling symlink should leave it alone",
+    );
+    assert!(!dangling.exists());
 }
 
 #[tokio::test]
