@@ -32,9 +32,9 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
 
         let before_meta = std::fs::symlink_metadata(&path).ok();
         let before = before_meta.as_ref().map(Self::wcc_attr_from_metadata);
-        if let Some(attr) = before_meta.as_ref().map(Self::attr_from_metadata) {
+        if let Some(attr) = before_meta.as_ref().map(|meta| self.attr_from_metadata(meta)) {
             if let Err(error) = Self::validate_regular(&attr) {
-                return Err(write::Fail { error, wcc_data: Self::wcc_data(&path, before) });
+                return Err(write::Fail { error, wcc_data: self.wcc_data(&path, before) });
             }
         }
 
@@ -43,7 +43,7 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
             Err(error) => {
                 return Err(write::Fail {
                     error: Self::io_error_to_vfs(&error),
-                    wcc_data: Self::wcc_data(&path, before),
+                    wcc_data: self.wcc_data(&path, before),
                 });
             }
         };
@@ -64,7 +64,7 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
         if let Err(error) = file.seek(SeekFrom::Start(args.offset)).await {
             return Err(write::Fail {
                 error: Self::io_error_to_vfs(&error),
-                wcc_data: Self::wcc_data(&path, before),
+                wcc_data: self.wcc_data(&path, before),
             });
         }
 
@@ -73,7 +73,7 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
             Err(error) => {
                 return Err(write::Fail {
                     error: Self::io_error_to_vfs(&error),
-                    wcc_data: Self::wcc_data(&path, before),
+                    wcc_data: self.wcc_data(&path, before),
                 });
             }
         };
@@ -86,12 +86,12 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
         if let Err(error) = sync_result {
             return Err(write::Fail {
                 error: Self::io_error_to_vfs(&error),
-                wcc_data: Self::wcc_data(&path, before),
+                wcc_data: self.wcc_data(&path, before),
             });
         }
 
         Ok(write::Success {
-            file_wcc: Self::wcc_data(&path, before),
+            file_wcc: self.wcc_data(&path, before),
             count: size,
             committed: args.stable,
             verifier: self.write_verifier(),

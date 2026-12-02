@@ -34,7 +34,7 @@ impl set_attr::SetAttr for MirrorFS {
             }
         };
         let before = Some(Self::wcc_attr_from_metadata(&meta));
-        let current_attr = Self::attr_from_metadata(&meta);
+        let current_attr = self.attr_from_metadata(&meta);
 
         if let Some(guard) = args.guard {
             if !Self::same_time(current_attr.ctime, guard.ctime) {
@@ -46,9 +46,9 @@ impl set_attr::SetAttr for MirrorFS {
         }
 
         if let Err(error) = Self::apply_set_attr(&path, &args.new_attr) {
-            return Err(set_attr::Fail { error, wcc_data: Self::wcc_data(&path, before) });
+            return Err(set_attr::Fail { error, wcc_data: self.wcc_data(&path, before) });
         }
 
-        Ok(set_attr::Success { wcc_data: Self::wcc_data(&path, before) })
+        Ok(set_attr::Success { wcc_data: self.wcc_data(&path, before) })
     }
 }

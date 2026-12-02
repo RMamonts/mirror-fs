@@ -26,13 +26,13 @@ impl fs_stat::FsStat for MirrorFS {
             Err(error) => {
                 return Err(fs_stat::Fail {
                     error: Self::io_error_to_vfs(&error),
-                    root_attr: Self::file_attr(&path),
+                    root_attr: self.file_attr(&path),
                 })
             }
         };
         let block_size = stat.f_frsize as u64;
         Ok(fs_stat::Success {
-            root_attr: Self::file_attr(&path),
+            root_attr: self.file_attr(&path),
             total_bytes: stat.f_blocks as u64 * block_size,
             free_bytes: stat.f_bfree as u64 * block_size,
             available_bytes: stat.f_bavail as u64 * block_size,
