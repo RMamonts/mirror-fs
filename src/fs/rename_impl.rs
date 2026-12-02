@@ -5,6 +5,8 @@ use nfs_mamont::vfs::{self, rename};
 
 use std::os::unix::fs::MetadataExt;
 
+use crate::auth;
+
 use super::MirrorFS;
 
 impl rename::Rename for MirrorFS {
@@ -103,6 +105,17 @@ impl rename::Rename for MirrorFS {
                 from_dir_wcc: Self::wcc_data(&from_dir_path, from_before),
                 to_dir_wcc: Self::wcc_data(&to_dir_path, to_before),
             });
+        }
+        // Reparenting a directory modifies its `..` entry, which requires write
+        // permission on the moved directory itself.
+        if from_meta.is_dir() && from_dir_path != to_dir_path {
+            if let Err(error) = self.check_access(cred, &from_meta, auth::Access::Modify) {
+                return Err(rename::Fail {
+                    error,
+                    from_dir_wcc: Self::wcc_data(&from_dir_path, from_before),
+                    to_dir_wcc: Self::wcc_data(&to_dir_path, to_before),
+                });
+            }
         }
 
         if let Ok(target_meta) = Self::metadata(&to_path) {

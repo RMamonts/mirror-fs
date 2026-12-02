@@ -1,3 +1,6 @@
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+use nfs_mamont::auth::{AuthSysParams, Credential};
 use nfs_mamont::vfs;
 use nfs_mamont::vfs::file;
 use nfs_mamont::vfs::get_attr;
@@ -466,4 +469,99 @@ async fn directory_lifecycle_create_symlink_rename_and_remove() {
     );
     assert_wcc_present(&removed_dir.wcc_data);
     assert!(!ctx.root_path().join("docs-renamed").exists());
+}
+
+#[tokio::test]
+async fn rename_directory_across_parents_requires_write_permission() {
+    let ctx = TestContext::new();
+    let src_dir_path = create_dir(ctx.root_path(), "src_dir");
+    let dst_dir_path = create_dir(ctx.root_path(), "dst_dir");
+    let child_dir_path = create_dir(ctx.root_path(), "src_dir/child");
+    let child_file_path = write_file(ctx.root_path(), "src_dir/readonly.txt", b"data");
+
+    std::fs::set_permissions(&src_dir_path, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(&dst_dir_path, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(&child_dir_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&child_file_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let owner_uid = std::fs::metadata(&child_dir_path).unwrap().uid();
+    let caller_uid = if owner_uid == 65534 { 65533 } else { 65534 };
+    let caller = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: caller_uid,
+        gid: caller_uid,
+        gids: Vec::new(),
+    });
+
+    let root = ctx.root_handle().await;
+    let src_dir = ctx.lookup_handle(root.clone(), "src_dir").await;
+    let dst_dir = ctx.lookup_handle(root, "dst_dir").await;
+
+    // Renaming within the same parent does not modify `..`, so it succeeds.
+    expect_ok(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir.clone(), "child"),
+                to: dir_op(src_dir.clone(), "child_renamed"),
+            },
+            &caller,
+        )
+        .await,
+        "same-parent rename of unwritable directory should succeed",
+    );
+    assert!(ctx.root_path().join("src_dir/child_renamed").is_dir());
+
+    // Reparenting an unwritable directory must fail with Access.
+    let fail = expect_err(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir.clone(), "child_renamed"),
+                to: dir_op(dst_dir.clone(), "child_moved"),
+            },
+            &caller,
+        )
+        .await,
+        "cross-parent rename of unwritable directory should fail",
+    );
+    assert_eq!(fail.error, vfs::Error::Access);
+    assert!(ctx.root_path().join("src_dir/child_renamed").is_dir());
+    assert!(!ctx.root_path().join("dst_dir/child_moved").exists());
+
+    // Once writable by the caller, cross-parent directory rename succeeds.
+    std::fs::set_permissions(
+        ctx.root_path().join("src_dir/child_renamed"),
+        std::fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    expect_ok(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir.clone(), "child_renamed"),
+                to: dir_op(dst_dir.clone(), "child_moved"),
+            },
+            &caller,
+        )
+        .await,
+        "cross-parent rename of writable directory should succeed",
+    );
+    assert!(ctx.root_path().join("dst_dir/child_moved").is_dir());
+
+    // Non-directory cross-parent rename does not require write permission on the file.
+    expect_ok(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir, "readonly.txt"),
+                to: dir_op(dst_dir, "readonly.txt"),
+            },
+            &caller,
+        )
+        .await,
+        "cross-parent rename of unwritable regular file should succeed",
+    );
+    assert!(ctx.root_path().join("dst_dir/readonly.txt").is_file());
 }
