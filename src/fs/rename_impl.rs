@@ -69,6 +69,17 @@ impl rename::Rename for MirrorFS {
                 to_dir_wcc: to_dir.wcc_data(),
             });
         }
+        // Reparenting a directory modifies its `..` entry, which requires write
+        // permission on the moved directory itself.
+        if from_meta.is_dir() && from_dir.path != to_dir.path {
+            if let Err(error) = self.check_access(cred, &from_meta, auth::Access::Modify) {
+                return Err(rename::Fail {
+                    error,
+                    from_dir_wcc: from_dir.wcc_data(),
+                    to_dir_wcc: to_dir.wcc_data(),
+                });
+            }
+        }
 
         if let Ok(target_meta) = Self::metadata(&to_path) {
             if let Err(error) = self.check_sticky(cred, &to_dir.meta, target_meta.uid()).await {
