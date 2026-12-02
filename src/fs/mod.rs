@@ -216,6 +216,21 @@ impl MirrorFS {
             Some(libc::ENOTEMPTY) => return vfs::Error::NotEmpty,
             Some(libc::EISDIR) => return vfs::Error::IsDir,
             Some(libc::ENOTDIR) => return vfs::Error::NotDir,
+            // `std::io::ErrorKind` collapses EPERM and EACCES into
+            // `PermissionDenied`; NFS distinguishes NFS3ERR_PERM (not owner)
+            // from NFS3ERR_ACCES (permission bits), so recover the distinction.
+            Some(libc::EPERM) => return vfs::Error::Permission,
+            Some(libc::EACCES) => return vfs::Error::Access,
+            Some(libc::EOPNOTSUPP) => return vfs::Error::NotSupported,
+            Some(libc::ENAMETOOLONG) => return vfs::Error::NameTooLong,
+            Some(libc::ELOOP) => return vfs::Error::IO,
+            Some(libc::EXDEV) => return vfs::Error::XDev,
+            Some(libc::ENOSPC) => return vfs::Error::NoSpace,
+            Some(libc::EDQUOT) => return vfs::Error::QuotaExceeded,
+            Some(libc::EFBIG) => return vfs::Error::FileTooLarge,
+            Some(libc::EROFS) => return vfs::Error::ReadOnlyFs,
+            Some(libc::EMLINK) => return vfs::Error::TooManyLinks,
+            Some(libc::ENXIO) => return vfs::Error::NoDev,
             _ => {}
         }
 
