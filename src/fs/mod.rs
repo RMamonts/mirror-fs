@@ -214,6 +214,22 @@ impl MirrorFS {
         (caller.uid, gid)
     }
 
+    /// Strips `S_ISGID` from `new_attr.mode` for a non-directory whose
+    /// effective group (`new_attr.gid`, or `default_gid` otherwise) is outside
+    /// the unprivileged caller's groups.
+    fn strip_sgid_for_non_dir(
+        &self,
+        cred: &Credential,
+        default_gid: u32,
+        new_attr: &mut set_attr::NewAttr,
+    ) {
+        if let Some(mode) = new_attr.mode {
+            let creds = self.credentials(cred);
+            let gid = new_attr.gid.unwrap_or(default_gid);
+            new_attr.mode = Some(self.authorizer.chmod_mode(&creds, gid, mode));
+        }
+    }
+
     /// Sets ownership of an object freshly created in `parent` so that it
     /// reflects the NFS client's credentials rather than the server process
     /// identity (see [`Self::new_object_owner`]).
