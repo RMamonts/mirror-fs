@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -195,12 +195,60 @@ impl MirrorFS {
         }
     }
 
-    /// Changes ownership of `path` without following a final symlink
-    /// (NFS operations name the object itself, not its target).
     fn c_path(path: &Path) -> Result<CString, vfs::Error> {
         CString::new(path.as_os_str().as_bytes()).map_err(|_| vfs::Error::InvalidArgument)
     }
 
+    /// Changes the mode of `path` without following a final symlink: a client
+    /// owning a symlink to a file outside the export must not be able to chmod
+    /// that file through it. A symlink's own mode takes no part in permission
+    /// checks, so changing it is silently ignored, as in nfsd.
+    fn chmod(path: &Path, mode: u32) -> Result<(), vfs::Error> {
+        let c_path = Self::c_path(path)?;
+        // SAFETY: `c_path` is a valid NUL-terminated path.
+        let result = unsafe {
+            libc::fchmodat(
+                libc::AT_FDCWD,
+                c_path.as_ptr(),
+                mode & 0o7777,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // Linux can't change a symlink's mode and fails with EOPNOTSUPP. glibc
+        // may also report EOPNOTSUPP for other files when it has to emulate the
+        // flag without /proc, so only ignore it for an actual symlink.
+        if error.raw_os_error() == Some(libc::EOPNOTSUPP)
+            && Self::metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            return Ok(());
+        }
+        Err(Self::io_error_to_vfs(&error))
+    }
+
+    /// Opens the regular file at `path` with `options`, without following a
+    /// final symlink or blocking on a FIFO.
+    fn open_regular(
+        path: &Path,
+        options: &mut std::fs::OpenOptions,
+    ) -> Result<std::fs::File, vfs::Error> {
+        let file = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(
+            |error| match error.raw_os_error() {
+                // With O_NOFOLLOW, ELOOP means the object is a symlink.
+                Some(libc::ELOOP) => vfs::Error::InvalidArgument,
+                _ => Self::io_error_to_vfs(&error),
+            },
+        )?;
+        if !file.metadata().map_err(|error| Self::io_error_to_vfs(&error))?.is_file() {
+            return Err(vfs::Error::InvalidArgument);
+        }
+        Ok(file)
+    }
+
+    /// Changes ownership of `path` without following a final symlink.
     fn lchown(path: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<(), vfs::Error> {
         std::os::unix::fs::lchown(path, uid, gid).map_err(|error| Self::io_error_to_vfs(&error))
     }
@@ -254,8 +302,7 @@ impl MirrorFS {
         if mode == attr.mode {
             return Ok(());
         }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))
-            .map_err(|error| Self::io_error_to_vfs(&error))
+        Self::chmod(path, mode)
     }
 
     async fn remove_cached_path(&self, path: &Path) {
@@ -402,7 +449,7 @@ impl MirrorFS {
         let nsec = u32::from_be_bytes(verifier[4..8].try_into().unwrap());
         let time = UNIX_EPOCH + Duration::new(u64::from(sec), nsec);
         let times = std::fs::FileTimes::new().set_modified(time);
-        if let Ok(file) = std::fs::File::open(path) {
+        if let Ok(file) = Self::open_regular(path, std::fs::OpenOptions::new().read(true)) {
             let _ = file.set_times(times);
         }
     }
@@ -439,19 +486,11 @@ impl MirrorFS {
         }
 
         if let Some(mode) = new_attr.mode {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-                .map_err(|error| Self::io_error_to_vfs(&error))?;
+            Self::chmod(path, mode)?;
         }
 
         if let Some(size) = new_attr.size {
-            // Opening a FIFO or a device node would block or reach the device.
-            if !Self::metadata(path)?.is_file() {
-                return Err(vfs::Error::InvalidArgument);
-            }
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .open(path)
-                .map_err(|error| Self::io_error_to_vfs(&error))?;
+            let file = Self::open_regular(path, std::fs::OpenOptions::new().write(true))?;
             file.set_len(size).map_err(|error| Self::io_error_to_vfs(&error))?;
         }
 
@@ -463,11 +502,12 @@ impl MirrorFS {
                 set_attr::SetTime::DontChange => {
                     libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }
                 }
-                set_attr::SetTime::ToServer => libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW },
-                set_attr::SetTime::ToClient(time) => libc::timespec {
-                    tv_sec: time.seconds.into(),
-                    tv_nsec: time.nanos.into(),
-                },
+                set_attr::SetTime::ToServer => {
+                    libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW }
+                }
+                set_attr::SetTime::ToClient(time) => {
+                    libc::timespec { tv_sec: time.seconds.into(), tv_nsec: time.nanos.into() }
+                }
             };
             let times = [timespec(new_attr.atime), timespec(new_attr.mtime)];
             let path = Self::c_path(path)?;

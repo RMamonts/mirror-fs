@@ -54,21 +54,23 @@ impl create::Create for MirrorFS {
 
         let (apply_attr, created) = match &args.how {
             create::How::Unchecked(attr) => {
-                if !existed {
-                    if let Err(error) = OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(false)
-                        .open(&child_path)
-                        .await
+                // An existing object is never opened: it may be a symlink (to a
+                // file outside the export), a FIFO or a device node. O_EXCL
+                // also refuses to create the target of a dangling symlink.
+                let created = !existed
+                    && match OpenOptions::new().write(true).create_new(true).open(&child_path).await
                     {
-                        return Err(create::Fail {
-                            error: Self::io_error_to_vfs(&error),
-                            wcc_data: Self::wcc_data(&dir_path, before),
-                        });
-                    }
-                }
-                (attr, !existed)
+                        Ok(_) => true,
+                        // Created concurrently since the check above.
+                        Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                        Err(error) => {
+                            return Err(create::Fail {
+                                error: Self::io_error_to_vfs(&error),
+                                wcc_data: Self::wcc_data(&dir_path, before),
+                            });
+                        }
+                    };
+                (attr, created)
             }
             create::How::Guarded(attr) => {
                 if existed {
