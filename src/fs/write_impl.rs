@@ -75,6 +75,15 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
                 });
             }
         };
+        // `tokio::fs::File::write_vectored` returns once bytes are buffered into a background task.
+        // `flush()` only awaits that task so the write reaches the OS, it doesn't ensure that the file has been written.
+        // This makes sure that `kill_suid`, `sync_*`, and `wcc_data` see the new data.
+        if let Err(error) = file.flush().await {
+            return Err(write::Fail {
+                error: Self::io_error_to_vfs(&error),
+                wcc_data: Self::wcc_data(&path, before),
+            });
+        }
         if let Some(attr) = &before_attr {
             if let Err(error) = self.kill_suid(&path, attr, cred) {
                 return Err(write::Fail { error, wcc_data: Self::wcc_data(&path, before) });
