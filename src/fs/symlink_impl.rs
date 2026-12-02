@@ -42,31 +42,31 @@ impl symlink::Symlink for MirrorFS {
             Err(error) => {
                 return Err(symlink::Fail {
                     error: Self::io_error_to_vfs(&error),
-                    dir_wcc: Self::wcc_data(&dir_path, before),
+                    dir_wcc: self.wcc_data(&dir_path, before),
                 });
             }
         }
         if let Err(error) = self.chown_to_caller(&dir_path, &link_path, cred) {
-            return Err(symlink::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) });
+            return Err(symlink::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) });
         }
 
         let attr = match Self::metadata(&link_path) {
-            Ok(meta) => Self::attr_from_metadata(&meta),
+            Ok(meta) => self.attr_from_metadata(&meta),
             Err(error) => {
-                return Err(symlink::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
+                return Err(symlink::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) })
             }
         };
         let handle = match self.handle_for_path(&link_path).await {
             Ok(handle) => handle,
             Err(error) => {
-                return Err(symlink::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
+                return Err(symlink::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) })
             }
         };
 
         Ok(symlink::Success {
             file: Some(handle),
             attr: Some(attr),
-            wcc_data: Self::wcc_data(&dir_path, before),
+            wcc_data: self.wcc_data(&dir_path, before),
         })
     }
 }

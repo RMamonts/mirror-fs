@@ -30,7 +30,7 @@ impl set_attr::SetAttr for MirrorFS {
             }
         };
         let before = Some(Self::wcc_attr_from_metadata(&meta));
-        let current_attr = Self::attr_from_metadata(&meta);
+        let current_attr = self.attr_from_metadata(&meta);
 
         let mut new_attr = args.new_attr;
         if let Err(error) = self.check_set_attr(&current_attr, &mut new_attr, cred) {
@@ -50,16 +50,16 @@ impl set_attr::SetAttr for MirrorFS {
         }
 
         if let Err(error) = self.apply_set_attr(&path, &new_attr, cred) {
-            return Err(set_attr::Fail { error, wcc_data: Self::wcc_data(&path, before) });
+            return Err(set_attr::Fail { error, wcc_data: self.wcc_data(&path, before) });
         }
         // An explicitly requested mode wins over dropping set-user/group-ID.
         if new_attr.size.is_some() && new_attr.mode.is_none() {
             if let Err(error) = self.kill_suid(&path, &current_attr, cred) {
-                return Err(set_attr::Fail { error, wcc_data: Self::wcc_data(&path, before) });
+                return Err(set_attr::Fail { error, wcc_data: self.wcc_data(&path, before) });
             }
         }
 
-        Ok(set_attr::Success { wcc_data: Self::wcc_data(&path, before) })
+        Ok(set_attr::Success { wcc_data: self.wcc_data(&path, before) })
     }
 }
 

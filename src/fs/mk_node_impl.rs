@@ -63,7 +63,7 @@ impl mk_node::MkNode for MirrorFS {
         let c_path = match Self::c_path(&node_path) {
             Ok(path) => path,
             Err(error) => {
-                return Err(mk_node::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
+                return Err(mk_node::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) })
             }
         };
         let dev = device.map_or(0, |device| libc::makedev(device.major, device.minor));
@@ -73,33 +73,33 @@ impl mk_node::MkNode for MirrorFS {
         if unsafe { libc::mknod(c_path.as_ptr(), mode, dev) } != 0 {
             return Err(mk_node::Fail {
                 error: Self::io_error_to_vfs(&std::io::Error::last_os_error()),
-                dir_wcc: Self::wcc_data(&dir_path, before),
+                dir_wcc: self.wcc_data(&dir_path, before),
             });
         }
         if let Err(error) = self.chown_to_caller(&dir_path, &node_path, cred) {
-            return Err(mk_node::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) });
+            return Err(mk_node::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) });
         }
         if let Err(error) = self.apply_set_attr(&node_path, &attr, cred) {
-            return Err(mk_node::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) });
+            return Err(mk_node::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) });
         }
 
         let attr = match Self::metadata(&node_path) {
-            Ok(meta) => Self::attr_from_metadata(&meta),
+            Ok(meta) => self.attr_from_metadata(&meta),
             Err(error) => {
-                return Err(mk_node::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
+                return Err(mk_node::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) })
             }
         };
         let handle = match self.handle_for_path(&node_path).await {
             Ok(handle) => handle,
             Err(error) => {
-                return Err(mk_node::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
+                return Err(mk_node::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) })
             }
         };
 
         Ok(mk_node::Success {
             file: Some(handle),
             attr: Some(attr),
-            wcc_data: Self::wcc_data(&dir_path, before),
+            wcc_data: self.wcc_data(&dir_path, before),
         })
     }
 }

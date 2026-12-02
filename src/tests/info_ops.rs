@@ -366,3 +366,50 @@ async fn read_link_returns_target_and_rejects_regular_files() {
     );
     assert_eq!(fail.error, vfs::Error::InvalidArgument);
 }
+
+#[tokio::test]
+async fn get_attr_reports_distinct_fs_id_per_backend_id() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let dir_a = tempdir.path().join("a");
+    let dir_b = tempdir.path().join("b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::write(dir_a.join("file.txt"), b"x").unwrap();
+
+    let fs_a = crate::fs::MirrorFS::new(dir_a, false);
+    let fs_b = crate::fs::MirrorFS::new(dir_b, false);
+    fs_a.set_backend_id(file::BackendId::new(0, 0)).await;
+    fs_b.set_backend_id(file::BackendId::new(1, 0)).await;
+
+    let root_a = fs_a.root_handle().await;
+    let root_b = fs_b.root_handle().await;
+    let file_a = expect_ok(
+        nfs_mamont::vfs::lookup::Lookup::lookup(
+            &fs_a,
+            nfs_mamont::vfs::lookup::Args {
+                parent: root_a.clone(),
+                name: super::helpers::name("file.txt"),
+            },
+            &cred(),
+        )
+        .await,
+        "lookup should succeed",
+    )
+    .file;
+
+    let attr_root_a = expect_ok(
+        get_attr::GetAttr::get_attr(&fs_a, get_attr::Args { file: root_a }, &cred()).await,
+        "get_attr root_a should succeed",
+    );
+    let attr_file_a = expect_ok(
+        get_attr::GetAttr::get_attr(&fs_a, get_attr::Args { file: file_a }, &cred()).await,
+        "get_attr file_a should succeed",
+    );
+    let attr_root_b = expect_ok(
+        get_attr::GetAttr::get_attr(&fs_b, get_attr::Args { file: root_b }, &cred()).await,
+        "get_attr root_b should succeed",
+    );
+
+    assert_eq!(attr_root_a.object.fs_id, attr_file_a.object.fs_id);
+    assert_ne!(attr_root_a.object.fs_id, attr_root_b.object.fs_id);
+}
