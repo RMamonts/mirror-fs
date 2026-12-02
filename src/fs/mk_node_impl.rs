@@ -22,7 +22,7 @@ impl mk_node::MkNode for MirrorFS {
             });
         }
 
-        let (kind, attr, device) = match args.what {
+        let (kind, mut attr, device) = match args.what {
             mk_node::What::Char(attr, device) => (libc::S_IFCHR, attr, Some(device)),
             mk_node::What::Block(attr, device) => (libc::S_IFBLK, attr, Some(device)),
             mk_node::What::Socket(attr) => (libc::S_IFSOCK, attr, None),
@@ -45,9 +45,18 @@ impl mk_node::MkNode for MirrorFS {
                 });
             }
         };
-        let before = std::fs::symlink_metadata(&dir_path)
-            .ok()
-            .map(|meta| Self::wcc_attr_from_metadata(&meta));
+        let dir_meta = match Self::metadata(&dir_path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                return Err(mk_node::Fail {
+                    error,
+                    dir_wcc: vfs::WccData { before: None, after: None },
+                });
+            }
+        };
+        let before = Some(Self::wcc_attr_from_metadata(&dir_meta));
+        let default_gid = Self::new_object_owner(&self.credentials(cred), &dir_meta).1;
+        self.strip_sgid_for_non_dir(cred, default_gid, &mut attr);
         let mut node_path = dir_path.clone();
         node_path.push(args.object.name.as_str());
 
