@@ -43,9 +43,9 @@ impl create::Create for MirrorFS {
             }
         };
         let before = Some(Self::wcc_attr_from_metadata(&dir_meta));
-        let dir_attr = Self::attr_from_metadata(&dir_meta);
+        let dir_attr = self.attr_from_metadata(&dir_meta);
         if let Err(error) = Self::validate_directory(&dir_attr) {
-            return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
         }
 
         let mut child_path = dir_path.clone();
@@ -64,7 +64,7 @@ impl create::Create for MirrorFS {
                     {
                         return Err(create::Fail {
                             error: Self::io_error_to_vfs(&error),
-                            wcc_data: Self::wcc_data(&dir_path, before),
+                            wcc_data: self.wcc_data(&dir_path, before),
                         });
                     }
                 }
@@ -74,7 +74,7 @@ impl create::Create for MirrorFS {
                 if existed {
                     return Err(create::Fail {
                         error: vfs::Error::Exist,
-                        wcc_data: Self::wcc_data(&dir_path, before),
+                        wcc_data: self.wcc_data(&dir_path, before),
                     });
                 }
                 if let Err(error) =
@@ -82,7 +82,7 @@ impl create::Create for MirrorFS {
                 {
                     return Err(create::Fail {
                         error: Self::io_error_to_vfs(&error),
-                        wcc_data: Self::wcc_data(&dir_path, before),
+                        wcc_data: self.wcc_data(&dir_path, before),
                     });
                 }
                 attr
@@ -96,14 +96,14 @@ impl create::Create for MirrorFS {
                         if !Self::check_exclusive_verifier(&child_path, &verifier.0) {
                             return Err(create::Fail {
                                 error: vfs::Error::Exist,
-                                wcc_data: Self::wcc_data(&dir_path, before),
+                                wcc_data: self.wcc_data(&dir_path, before),
                             });
                         }
                     }
                     Err(error) => {
                         return Err(create::Fail {
                             error: Self::io_error_to_vfs(&error),
-                            wcc_data: Self::wcc_data(&dir_path, before),
+                            wcc_data: self.wcc_data(&dir_path, before),
                         });
                     }
                 }
@@ -112,26 +112,26 @@ impl create::Create for MirrorFS {
         };
 
         if let Err(error) = Self::apply_set_attr(&child_path, apply_attr) {
-            return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
         }
 
         let attr = match Self::metadata(&child_path) {
-            Ok(meta) => Self::attr_from_metadata(&meta),
+            Ok(meta) => self.attr_from_metadata(&meta),
             Err(error) => {
-                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+                return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
             }
         };
         let handle = match self.handle_for_path(&child_path).await {
             Ok(handle) => handle,
             Err(error) => {
-                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+                return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
             }
         };
 
         Ok(create::Success {
             file: Some(handle),
             attr: Some(attr),
-            wcc_data: Self::wcc_data(&dir_path, before),
+            wcc_data: self.wcc_data(&dir_path, before),
         })
     }
 }

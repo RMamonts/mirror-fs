@@ -16,7 +16,7 @@ impl get_attr::GetAttr for MirrorFS {
             }
         };
         match Self::metadata(&path) {
-            Ok(meta) => Ok(get_attr::Success { object: Self::attr_from_metadata(&meta) }),
+            Ok(meta) => Ok(get_attr::Success { object: self.attr_from_metadata(&meta) }),
             Err(error) => Err(get_attr::Fail { error }),
         }
     }

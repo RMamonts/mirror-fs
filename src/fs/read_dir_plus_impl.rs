@@ -24,7 +24,7 @@ impl read_dir_plus::ReadDirPlus for MirrorFS {
             Ok(meta) => meta,
             Err(error) => return Err(read_dir_plus::Fail { error, dir_attr: None }),
         };
-        let dir_attr = Self::attr_from_metadata(&dir_meta);
+        let dir_attr = self.attr_from_metadata(&dir_meta);
         if let Err(error) = Self::validate_directory(&dir_attr) {
             return Err(read_dir_plus::Fail { error, dir_attr: Some(dir_attr) });
         }
@@ -50,7 +50,7 @@ impl read_dir_plus::ReadDirPlus for MirrorFS {
             if !result.is_empty() && used.saturating_add(estimated) > args.max_count {
                 break;
             }
-            let attr = Self::attr_from_metadata(&meta);
+            let attr = self.attr_from_metadata(&meta);
             let handle = match self.handle_for_path(&path).await {
                 Ok(handle) => handle,
                 Err(error) => return Err(read_dir_plus::Fail { error, dir_attr: Some(dir_attr) }),
