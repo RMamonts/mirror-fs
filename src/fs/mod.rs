@@ -340,6 +340,9 @@ impl MirrorFS {
             Some(libc::ENOSPC) => return vfs::Error::NoSpace,
             Some(libc::EDQUOT) => return vfs::Error::QuotaExceeded,
             Some(libc::EFBIG) => return vfs::Error::FileTooLarge,
+            Some(libc::EROFS) => return vfs::Error::ReadOnlyFs,
+            Some(libc::EMLINK) => return vfs::Error::TooManyLinks,
+            Some(libc::ENXIO) => return vfs::Error::NoDev,
             _ => {}
         }
 
