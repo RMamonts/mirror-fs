@@ -1,3 +1,5 @@
+use std::os::unix::fs::MetadataExt;
+
 use tokio::fs::OpenOptions;
 
 use nfs_mamont::auth::Credential;
@@ -25,7 +27,7 @@ impl create::Create for MirrorFS {
             .map_err(|err| create::Fail { error: err.error, wcc_data: err.wcc })?;
         let child_path = dir.child_path(&args.object.name);
 
-        let (apply_attr, created) = match &args.how {
+        let (mut apply_attr, created) = match args.how {
             create::How::Unchecked(attr) => {
                 // Use O_CREAT | O_EXCL (.create_new) rather than O_CREAT (.create)
                 // so an existing object is never opened or followed: it may be a
@@ -55,11 +57,11 @@ impl create::Create for MirrorFS {
                 }
                 (attr, true)
             }
-            create::How::Exclusive(ref verifier) => {
+            create::How::Exclusive(verifier) => {
                 match OpenOptions::new().write(true).create_new(true).open(&child_path).await {
                     Ok(_) => {
                         Self::store_exclusive_verifier(&child_path, &verifier.0);
-                        (&DEFAULT_SET_ATTR, true)
+                        (DEFAULT_SET_ATTR, true)
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         if !Self::check_exclusive_verifier(&child_path, &verifier.0) {
@@ -68,7 +70,7 @@ impl create::Create for MirrorFS {
                                 wcc_data: dir.wcc_data(),
                             });
                         }
-                        (&DEFAULT_SET_ATTR, false)
+                        (DEFAULT_SET_ATTR, false)
                     }
                     Err(error) => {
                         return Err(create::Fail {
@@ -80,12 +82,26 @@ impl create::Create for MirrorFS {
             }
         };
 
+        if apply_attr.mode.is_some() {
+            let default_gid = if created {
+                Self::new_object_owner(&self.credentials(cred), &dir.meta).1
+            } else {
+                match Self::metadata(&child_path) {
+                    Ok(meta) => meta.gid(),
+                    Err(error) => {
+                        return Err(create::Fail { error, wcc_data: dir.wcc_data() });
+                    }
+                }
+            };
+            self.strip_sgid_for_non_dir(cred, default_gid, &mut apply_attr);
+        }
+
         if created {
             if let Err(error) = self.chown_to_caller(&dir.path, &child_path, cred) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
         }
-        if let Err(error) = self.apply_set_attr(&child_path, apply_attr, cred) {
+        if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
             return Err(create::Fail { error, wcc_data: dir.wcc_data() });
         }
 

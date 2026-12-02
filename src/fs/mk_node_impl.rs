@@ -40,6 +40,11 @@ impl mk_node::MkNode for MirrorFS {
             Ok(path) => path,
             Err(error) => return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() }),
         };
+        let mut attr = attr;
+        if attr.mode.is_some() {
+            let default_gid = Self::new_object_owner(&self.credentials(cred), &dir.meta).1;
+            self.strip_sgid_for_non_dir(cred, default_gid, &mut attr);
+        }
         let dev = device.map_or(0, |device| libc::makedev(device.major, device.minor));
         let mode = kind | (attr.mode.unwrap_or(0o644) & MODE_FULL_MASK);
         // SAFETY: `c_path` is a valid NUL-terminated path.
