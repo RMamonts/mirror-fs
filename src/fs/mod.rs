@@ -113,6 +113,22 @@ impl MirrorFS {
         self.authorizer.map_credentials(cred)
     }
 
+    /// Checks that the resolved caller holds the `access` intent on the object
+    /// described by `meta`, returning [`vfs::Error::Access`] if disallowed.
+    fn check_access(
+        &self,
+        cred: &Credential,
+        meta: &Metadata,
+        access: auth::Access,
+    ) -> Result<(), vfs::Error> {
+        let attr = Self::attr_from_metadata(meta);
+        if self.authorizer.allows(&self.credentials(cred), &attr, access) {
+            Ok(())
+        } else {
+            Err(vfs::Error::Access)
+        }
+    }
+
     /// Verifies that the resolved caller holds the `access` intent on the
     /// object at `handle`, delegating the decision to the configured
     /// [`auth::Authorizer`].
@@ -132,12 +148,7 @@ impl MirrorFS {
     ) -> Result<(), vfs::Error> {
         let path = self.path_for_handle(handle).await?;
         let meta = Self::metadata(&path)?;
-        let attr = Self::attr_from_metadata(&meta);
-        if self.authorizer.allows(&self.credentials(cred), &attr, access) {
-            Ok(())
-        } else {
-            Err(vfs::Error::Access)
-        }
+        self.check_access(cred, &meta, access)
     }
 
     /// Requires [`auth::Access::Read`]: read file data or list a directory.
