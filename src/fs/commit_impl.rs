@@ -1,8 +1,9 @@
-use tokio::fs::File;
-
+use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::commit;
 
-use super::*;
+use crate::auth;
+
+use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
 
 impl commit::Commit for MirrorFS {
     async fn commit(
@@ -10,45 +11,36 @@ impl commit::Commit for MirrorFS {
         args: commit::Args,
         cred: &Credential,
     ) -> Result<commit::Success, commit::Fail> {
-        if let Err(error) = self.require_write(cred, &args.file).await {
-            return Err(commit::Fail {
-                error,
-                file_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
-        let path = match self.path_for_handle(&args.file).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(commit::Fail {
-                    error,
-                    file_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let before_meta = std::fs::symlink_metadata(&path).ok();
-        let before = before_meta.as_ref().map(Self::wcc_attr_from_metadata);
-        if let Some(attr) = before_meta.as_ref().map(|meta| self.attr_from_metadata(meta)) {
-            if let Err(error) = Self::validate_regular(&attr) {
-                return Err(commit::Fail { error, file_wcc: self.wcc_data(&path, before) });
-            }
-        }
+        let creds = self.credentials(cred);
+        self.run_blocking(move |inner| inner.commit_sync(args, &creds)).await
+    }
+}
 
-        let file = match Self::open_regular(&path, std::fs::OpenOptions::new().write(true)) {
-            Ok(file) => File::from_std(file),
-            Err(error) => {
-                return Err(commit::Fail { error, file_wcc: self.wcc_data(&path, before) });
-            }
+impl MirrorInner {
+    fn commit_sync(
+        &self,
+        args: commit::Args,
+        creds: &auth::Credentials,
+    ) -> Result<commit::Success, commit::Fail> {
+        let resolved = match self.resolve_write(creds, &args.file) {
+            Ok(resolved) => resolved,
+            Err(OpError(error)) => return Err(commit::Fail { error, file_wcc: EMPTY_WCC }),
         };
-        if let Err(error) = file.sync_all().await {
-            return Err(commit::Fail {
-                error: Self::io_error_to_vfs(&error),
-                file_wcc: self.wcc_data(&path, before),
-            });
-        }
+        let before = resolved.wcc_before();
 
-        Ok(commit::Success {
-            file_wcc: self.wcc_data(&path, before),
-            verifier: self.write_verifier(),
+        let do_commit = || -> Result<commit::Success, OpError> {
+            Self::validate_regular(&resolved.attr)?;
+            let file = Self::open_regular(&resolved.path, std::fs::OpenOptions::new().write(true))?;
+            file.sync_all()?;
+            Ok(commit::Success {
+                file_wcc: self.wcc_data(&resolved.path, before),
+                verifier: self.write_verifier(),
+            })
+        };
+
+        do_commit().map_err(|OpError(error)| commit::Fail {
+            error,
+            file_wcc: self.wcc_data(&resolved.path, before),
         })
     }
 }

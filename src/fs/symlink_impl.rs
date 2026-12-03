@@ -1,7 +1,9 @@
 use nfs_mamont::auth::Credential;
-use nfs_mamont::vfs::{self, symlink};
+use nfs_mamont::vfs::symlink;
 
-use super::MirrorFS;
+use crate::auth;
+
+use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
 
 impl symlink::Symlink for MirrorFS {
     async fn symlink(
@@ -9,64 +11,44 @@ impl symlink::Symlink for MirrorFS {
         args: symlink::Args,
         cred: &Credential,
     ) -> Result<symlink::Success, symlink::Fail> {
+        let creds = self.credentials(cred);
+        self.run_blocking(move |inner| inner.symlink_sync(args, &creds)).await
+    }
+}
+
+impl MirrorInner {
+    fn symlink_sync(
+        &self,
+        args: symlink::Args,
+        creds: &auth::Credentials,
+    ) -> Result<symlink::Success, symlink::Fail> {
         if let Err(error) = Self::ensure_name_allowed(&args.object.name) {
-            return Err(symlink::Fail {
-                error,
-                dir_wcc: vfs::WccData { before: None, after: None },
-            });
+            return Err(symlink::Fail { error, dir_wcc: EMPTY_WCC });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.object.dir).await {
-            return Err(symlink::Fail {
-                error,
-                dir_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
-
-        let dir_path = match self.path_for_handle(&args.object.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(symlink::Fail {
-                    error,
-                    dir_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
+        let dir = match self.resolve_dir_modify(creds, &args.object.dir) {
+            Ok(dir) => dir,
+            Err(OpError(error)) => return Err(symlink::Fail { error, dir_wcc: EMPTY_WCC }),
         };
-        let before = std::fs::symlink_metadata(&dir_path)
-            .ok()
-            .map(|meta| Self::wcc_attr_from_metadata(&meta));
-        let mut link_path = dir_path.clone();
-        link_path.push(args.object.name.as_str());
+        let before = dir.wcc_before();
 
-        match std::os::unix::fs::symlink(args.path.as_path(), &link_path) {
-            Ok(()) => {}
-            Err(error) => {
-                return Err(symlink::Fail {
-                    error: Self::io_error_to_vfs(&error),
-                    dir_wcc: self.wcc_data(&dir_path, before),
-                });
-            }
-        }
-        if let Err(error) = self.chown_to_caller(&dir_path, &link_path, cred) {
-            return Err(symlink::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) });
-        }
+        let do_symlink = || -> Result<symlink::Success, OpError> {
+            let link_path = dir.path.join(args.object.name.as_str());
+            std::os::unix::fs::symlink(args.path.as_path(), &link_path)?;
+            self.chown_to_caller(&dir.path, &link_path, creds)?;
 
-        let attr = match Self::metadata(&link_path) {
-            Ok(meta) => self.attr_from_metadata(&meta),
-            Err(error) => {
-                return Err(symlink::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) })
-            }
-        };
-        let handle = match self.handle_for_path(&link_path).await {
-            Ok(handle) => handle,
-            Err(error) => {
-                return Err(symlink::Fail { error, dir_wcc: self.wcc_data(&dir_path, before) })
-            }
+            let attr = self.attr_from_metadata(&Self::metadata(&link_path)?);
+            let handle = self.handle_for_path(&link_path)?;
+
+            Ok(symlink::Success {
+                file: Some(handle),
+                attr: Some(attr),
+                wcc_data: self.wcc_data(&dir.path, before),
+            })
         };
 
-        Ok(symlink::Success {
-            file: Some(handle),
-            attr: Some(attr),
-            wcc_data: self.wcc_data(&dir_path, before),
+        do_symlink().map_err(|OpError(error)| symlink::Fail {
+            error,
+            dir_wcc: self.wcc_data(&dir.path, before),
         })
     }
 }

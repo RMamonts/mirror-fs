@@ -1,7 +1,7 @@
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, file, read_link};
 
-use super::MirrorFS;
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl read_link::ReadLink for MirrorFS {
     async fn read_link(
@@ -9,50 +9,34 @@ impl read_link::ReadLink for MirrorFS {
         args: read_link::Args,
         _cred: &Credential,
     ) -> Result<read_link::Success, read_link::Fail> {
-        let path = match self.path_for_handle(&args.file).await {
+        self.run_blocking(move |inner| inner.read_link_sync(args)).await
+    }
+}
+
+impl MirrorInner {
+    fn read_link_sync(&self, args: read_link::Args) -> Result<read_link::Success, read_link::Fail> {
+        let path = match self.path_for_handle(&args.file) {
             Ok(path) => path,
-            Err(error) => {
-                return Err(read_link::Fail { error, symlink_attr: None });
-            }
+            Err(error) => return Err(read_link::Fail { error, symlink_attr: None }),
         };
         let meta = match Self::metadata(&path) {
             Ok(meta) => meta,
-            Err(error) => {
-                return Err(read_link::Fail { error, symlink_attr: None });
-            }
+            Err(error) => return Err(read_link::Fail { error, symlink_attr: None }),
         };
         let attr = self.attr_from_metadata(&meta);
-        if !matches!(attr.file_type, file::Type::Symlink) {
-            return Err(read_link::Fail {
-                error: vfs::Error::InvalidArgument,
-                symlink_attr: Some(attr),
-            });
-        }
-        let target = match std::fs::read_link(&path) {
-            Ok(target) => target,
-            Err(error) => {
-                return Err(read_link::Fail {
-                    error: Self::io_error_to_vfs(&error),
-                    symlink_attr: Some(attr),
-                });
+
+        let read_target = || -> Result<file::Path, OpError> {
+            if !matches!(attr.file_type, file::Type::Symlink) {
+                return Err(vfs::Error::InvalidArgument.into());
             }
-        };
-        let target_str = match target.to_str() {
-            Some(s) => s.to_owned(),
-            None => {
-                return Err(read_link::Fail { error: vfs::Error::IO, symlink_attr: Some(attr) });
-            }
-        };
-        let data = match file::Path::new(target_str) {
-            Ok(path) => path,
-            Err(_) => {
-                return Err(read_link::Fail {
-                    error: vfs::Error::InvalidArgument,
-                    symlink_attr: Some(attr),
-                });
-            }
+            let target = std::fs::read_link(&path)?;
+            let target_str = target.to_str().ok_or(vfs::Error::IO)?.to_owned();
+            file::Path::new(target_str).map_err(|_| vfs::Error::InvalidArgument.into())
         };
 
-        Ok(read_link::Success { symlink_attr: Some(attr), data })
+        match read_target() {
+            Ok(data) => Ok(read_link::Success { symlink_attr: Some(attr), data }),
+            Err(OpError(error)) => Err(read_link::Fail { error, symlink_attr: Some(attr) }),
+        }
     }
 }

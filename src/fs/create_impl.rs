@@ -1,11 +1,12 @@
+use std::fs::OpenOptions;
 use std::os::unix::fs::MetadataExt;
-
-use tokio::fs::OpenOptions;
 
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, create};
 
-use super::{MirrorFS, DEFAULT_SET_ATTR};
+use crate::auth;
+
+use super::{MirrorFS, MirrorInner, OpError, DEFAULT_SET_ATTR, EMPTY_WCC};
 
 impl create::Create for MirrorFS {
     async fn create(
@@ -13,152 +14,97 @@ impl create::Create for MirrorFS {
         args: create::Args,
         cred: &Credential,
     ) -> Result<create::Success, create::Fail> {
+        let creds = self.credentials(cred);
+        self.run_blocking(move |inner| inner.create_sync(args, &creds)).await
+    }
+}
+
+impl MirrorInner {
+    fn create_sync(
+        &self,
+        args: create::Args,
+        creds: &auth::Credentials,
+    ) -> Result<create::Success, create::Fail> {
         if let Err(error) = Self::ensure_name_allowed(&args.object.name) {
-            return Err(create::Fail {
-                error,
-                wcc_data: vfs::WccData { before: None, after: None },
-            });
+            return Err(create::Fail { error, wcc_data: EMPTY_WCC });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.object.dir).await {
-            return Err(create::Fail {
-                error,
-                wcc_data: vfs::WccData { before: None, after: None },
-            });
-        }
-
-        let dir_path = match self.path_for_handle(&args.object.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(create::Fail {
-                    error,
-                    wcc_data: vfs::WccData { before: None, after: None },
-                });
-            }
+        let dir = match self.resolve_dir_modify(creds, &args.object.dir) {
+            Ok(dir) => dir,
+            Err(OpError(error)) => return Err(create::Fail { error, wcc_data: EMPTY_WCC }),
         };
-        let dir_meta = match Self::metadata(&dir_path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                return Err(create::Fail {
-                    error,
-                    wcc_data: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let before = Some(Self::wcc_attr_from_metadata(&dir_meta));
-        let dir_attr = self.attr_from_metadata(&dir_meta);
-        if let Err(error) = Self::validate_directory(&dir_attr) {
-            return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
-        }
+        let before = dir.wcc_before();
 
-        let mut child_path = dir_path.clone();
-        child_path.push(args.object.name.as_str());
-        let existed = std::fs::symlink_metadata(&child_path).is_ok();
+        let do_create = || -> Result<create::Success, OpError> {
+            Self::validate_directory(&dir.attr)?;
 
-        let (mut apply_attr, created) = match args.how {
-            create::How::Unchecked(attr) => {
-                // An existing object is never opened: it may be a symlink (to a
-                // file outside the export), a FIFO or a device node. O_EXCL
-                // also refuses to create the target of a dangling symlink.
-                let created = !existed
-                    && match OpenOptions::new().write(true).create_new(true).open(&child_path).await
-                    {
-                        Ok(_) => true,
-                        // Created concurrently since the check above.
-                        Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
-                        Err(error) => {
-                            return Err(create::Fail {
-                                error: Self::io_error_to_vfs(&error),
-                                wcc_data: self.wcc_data(&dir_path, before),
-                            });
+            let child_path = dir.path.join(args.object.name.as_str());
+            let existed = std::fs::symlink_metadata(&child_path).is_ok();
+
+            let (mut apply_attr, created) = match args.how {
+                create::How::Unchecked(attr) => {
+                    // An existing object is never opened: it may be a symlink (to a
+                    // file outside the export), a FIFO or a device node. O_EXCL
+                    // also refuses to create the target of a dangling symlink.
+                    let created = !existed
+                        && match OpenOptions::new().write(true).create_new(true).open(&child_path) {
+                            Ok(_) => true,
+                            // Created concurrently since the check above.
+                            Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                            Err(error) => return Err(error.into()),
+                        };
+                    (attr, created)
+                }
+                create::How::Guarded(attr) => {
+                    if existed {
+                        return Err(vfs::Error::Exist.into());
+                    }
+                    OpenOptions::new().write(true).create_new(true).open(&child_path)?;
+                    (attr, true)
+                }
+                create::How::Exclusive(verifier) => {
+                    match OpenOptions::new().write(true).create_new(true).open(&child_path) {
+                        Ok(_) => {
+                            Self::store_exclusive_verifier(&child_path, &verifier.0);
+                            (DEFAULT_SET_ATTR, true)
                         }
-                    };
-                (attr, created)
-            }
-            create::How::Guarded(attr) => {
-                if existed {
-                    return Err(create::Fail {
-                        error: vfs::Error::Exist,
-                        wcc_data: self.wcc_data(&dir_path, before),
-                    });
-                }
-                if let Err(error) =
-                    OpenOptions::new().write(true).create_new(true).open(&child_path).await
-                {
-                    return Err(create::Fail {
-                        error: Self::io_error_to_vfs(&error),
-                        wcc_data: self.wcc_data(&dir_path, before),
-                    });
-                }
-                (attr, true)
-            }
-            create::How::Exclusive(verifier) => {
-                match OpenOptions::new().write(true).create_new(true).open(&child_path).await {
-                    Ok(_) => {
-                        Self::store_exclusive_verifier(&child_path, &verifier.0);
-                        (DEFAULT_SET_ATTR, true)
-                    }
-                    Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        if !Self::check_exclusive_verifier(&child_path, &verifier.0) {
-                            return Err(create::Fail {
-                                error: vfs::Error::Exist,
-                                wcc_data: self.wcc_data(&dir_path, before),
-                            });
+                        Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            if !Self::check_exclusive_verifier(&child_path, &verifier.0) {
+                                return Err(vfs::Error::Exist.into());
+                            }
+                            (DEFAULT_SET_ATTR, false)
                         }
-                        (DEFAULT_SET_ATTR, false)
-                    }
-                    Err(error) => {
-                        return Err(create::Fail {
-                            error: Self::io_error_to_vfs(&error),
-                            wcc_data: self.wcc_data(&dir_path, before),
-                        });
-                    }
-                }
-            }
-        };
-
-        if apply_attr.mode.is_some() {
-            let default_gid = if created {
-                Self::new_object_owner(&self.credentials(cred), &dir_meta).1
-            } else {
-                match Self::metadata(&child_path) {
-                    Ok(meta) => meta.gid(),
-                    Err(error) => {
-                        return Err(create::Fail {
-                            error,
-                            wcc_data: self.wcc_data(&dir_path, before),
-                        });
+                        Err(error) => return Err(error.into()),
                     }
                 }
             };
-            self.strip_sgid_for_non_dir(cred, default_gid, &mut apply_attr);
-        }
 
-        if created {
-            if let Err(error) = self.chown_to_caller(&dir_path, &child_path, cred) {
-                return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
+            if apply_attr.mode.is_some() {
+                let default_gid = if created {
+                    Self::new_object_owner(creds, &dir.meta).1
+                } else {
+                    Self::metadata(&child_path)?.gid()
+                };
+                self.strip_sgid_for_non_dir(creds, default_gid, &mut apply_attr);
             }
-        }
-        if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
-            return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
-        }
 
-        let attr = match Self::metadata(&child_path) {
-            Ok(meta) => self.attr_from_metadata(&meta),
-            Err(error) => {
-                return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
+            if created {
+                self.chown_to_caller(&dir.path, &child_path, creds)?;
             }
+            self.apply_set_attr(&child_path, &apply_attr, creds)?;
+
+            let attr = self.attr_from_metadata(&Self::metadata(&child_path)?);
+            let handle = self.handle_for_path(&child_path)?;
+
+            Ok(create::Success {
+                file: Some(handle),
+                attr: Some(attr),
+                wcc_data: self.wcc_data(&dir.path, before),
+            })
         };
-        let handle = match self.handle_for_path(&child_path).await {
-            Ok(handle) => handle,
-            Err(error) => {
-                return Err(create::Fail { error, wcc_data: self.wcc_data(&dir_path, before) });
-            }
-        };
 
-        Ok(create::Success {
-            file: Some(handle),
-            attr: Some(attr),
-            wcc_data: self.wcc_data(&dir_path, before),
+        do_create().map_err(|OpError(error)| create::Fail {
+            error,
+            wcc_data: self.wcc_data(&dir.path, before),
         })
     }
 }

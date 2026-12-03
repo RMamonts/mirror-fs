@@ -6,7 +6,7 @@ use std::path::Path;
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::fs_stat;
 
-use super::MirrorFS;
+use super::{MirrorFS, MirrorInner};
 
 impl fs_stat::FsStat for MirrorFS {
     async fn fs_stat(
@@ -14,7 +14,13 @@ impl fs_stat::FsStat for MirrorFS {
         args: fs_stat::Args,
         _cred: &Credential,
     ) -> Result<fs_stat::Success, fs_stat::Fail> {
-        let path = match self.path_for_handle(&args.root).await {
+        self.run_blocking(move |inner| inner.fs_stat_sync(args)).await
+    }
+}
+
+impl MirrorInner {
+    fn fs_stat_sync(&self, args: fs_stat::Args) -> Result<fs_stat::Success, fs_stat::Fail> {
+        let path = match self.path_for_handle(&args.root) {
             Ok(path) => path,
             Err(error) => return Err(fs_stat::Fail { error, root_attr: None }),
         };
