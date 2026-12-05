@@ -241,6 +241,14 @@ impl MirrorInner {
         }
     }
 
+    /// Resolves `handle` to its path and current attributes.
+    fn resolve(&self, handle: &file::Handle) -> Result<Resolved, OpError> {
+        let path = self.path_for_handle(handle)?;
+        let meta = Self::metadata(&path)?;
+        let attr = self.attr_from_metadata(&meta);
+        Ok(Resolved { path, meta, attr })
+    }
+
     /// Verifies that the resolved caller holds the `access` intent on the
     /// object at `handle`, delegating the decision to the configured
     /// [`auth::Authorizer`].
@@ -250,13 +258,11 @@ impl MirrorInner {
         handle: &file::Handle,
         access: auth::Access,
     ) -> Result<Resolved, OpError> {
-        let path = self.path_for_handle(handle)?;
-        let meta = Self::metadata(&path)?;
-        let attr = self.attr_from_metadata(&meta);
-        if !self.authorizer.allows(creds, &attr, access) {
+        let resolved = self.resolve(handle)?;
+        if !self.authorizer.allows(creds, &resolved.attr, access) {
             return Err(vfs::Error::Access.into());
         }
-        Ok(Resolved { path, meta, attr })
+        Ok(resolved)
     }
 
     /// Requires [`auth::Access::Read`]: read file data or list a directory.

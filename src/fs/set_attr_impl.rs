@@ -22,16 +22,13 @@ impl MirrorInner {
         args: set_attr::Args,
         creds: &auth::Credentials,
     ) -> Result<set_attr::Success, set_attr::Fail> {
-        let path = match self.path_for_handle(&args.file) {
-            Ok(path) => path,
-            Err(error) => return Err(set_attr::Fail { error, wcc_data: EMPTY_WCC }),
+        let resolved = match self.resolve(&args.file) {
+            Ok(resolved) => resolved,
+            Err(OpError(error)) => return Err(set_attr::Fail { error, wcc_data: EMPTY_WCC }),
         };
-        let meta = match Self::metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) => return Err(set_attr::Fail { error, wcc_data: EMPTY_WCC }),
-        };
-        let before = Some(Self::wcc_attr_from_metadata(&meta));
-        let current_attr = self.attr_from_metadata(&meta);
+        let before = resolved.wcc_before();
+        let path = resolved.path;
+        let current_attr = resolved.attr;
 
         let mut new_attr = args.new_attr;
         if let Err(error) = self.check_set_attr(&current_attr, &mut new_attr, creds) {

@@ -16,9 +16,8 @@ impl get_attr::GetAttr for MirrorFS {
 impl MirrorInner {
     fn get_attr_sync(&self, args: get_attr::Args) -> Result<get_attr::Success, get_attr::Fail> {
         let inner = || -> Result<get_attr::Success, OpError> {
-            let path = self.path_for_handle(&args.file)?;
-            let meta = Self::metadata(&path)?;
-            Ok(get_attr::Success { object: self.attr_from_metadata(&meta) })
+            let resolved = self.resolve(&args.file)?;
+            Ok(get_attr::Success { object: resolved.attr })
         };
         inner().map_err(|OpError(error)| get_attr::Fail { error })
     }

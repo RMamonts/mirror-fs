@@ -23,11 +23,9 @@ impl MirrorInner {
         creds: &auth::Credentials,
     ) -> Result<access::Success, access::Fail> {
         let access_inner = || -> Result<access::Success, OpError> {
-            let path = self.path_for_handle(&args.file)?;
-            let meta = Self::metadata(&path)?;
-            let attr = self.attr_from_metadata(&meta);
-            let granted = self.authorizer.access3(creds, &attr, args.mask);
-            Ok(access::Success { object_attr: Some(attr), access: granted })
+            let resolved = self.resolve(&args.file)?;
+            let granted = self.authorizer.access3(creds, &resolved.attr, args.mask);
+            Ok(access::Success { object_attr: Some(resolved.attr), access: granted })
         };
         access_inner().map_err(|OpError(error)| access::Fail { error, object_attr: None })
     }
