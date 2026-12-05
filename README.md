@@ -1,11 +1,12 @@
 # mirror-fs
 
-A user-space NFS server written in Rust that *mirrors* local directories to
+A user-space NFS server written in Rust that _mirrors_ local directories to
 NFS clients. Files created, modified, or removed through the server appear in
 the host filesystem, and any local edits are immediately visible to clients ---
 the exported tree is the real filesystem, not a copy.
 
 ## Status
+
 Work-in-progress. Current release: **NFSv3 over TCP** with the **MOUNT**
 service.
 
@@ -24,21 +25,42 @@ cargo build --release
 The server binary is `target/release/mirrorfs`. The only external dependency
 is `nfs-mamont`, fetched from GitHub at a pinned revision.
 
-Run the test suite:
+## Testing
+
+Unit tests need neither privileges nor an NFS mount:
 
 ```sh
 cargo test
 ```
 
-NFS client tests run through a local NFS mount against a scratch export and
-need `sudo` and `mount.nfs`. Failures listed in `nfs-tests/*-known-failures.txt`
-are ignored; pass `--update` to regenerate the list, or suite paths to filter.
-To apply a run's report (e.g. a CI log) instead, use
-`nfs-tests/update-known.py <known-failures file> [log, default: stdin]`.
+The conformance suites run a real NFS client against a temporary export.
+They need `sudo`, `mount.nfs`, and the test submodules:
 
 ```sh
 git submodule update --init
 ```
+
+Each suite has a one-time `*-build.sh` for its dependencies and a runner. The
+runner starts `mirror-fs` as root on `127.0.0.1:20490`, exports a fresh
+directory under `/tmp/<suite>`, mounts it, runs the suite, then unmounts and
+stops the server. Set `MIRROR_FS_BIN` to reuse a prebuilt binary and
+`NFS_TESTS_PORT` to change the port.
+
+Results are compared with `nfs-tests/<suite>-known-failures.txt`. A run fails
+both when a new failure appears and when a listed failure starts passing, so
+pass `--update` to rewrite the file from the current run. Trailing arguments
+select individual tests; the exact filters differ per suite.
+
+To update a known-failures file from a report you already have, such as a CI
+log, feed it to `nfs-tests/update-known.py` instead. The file is taken from the
+report's headers, and `-k <file>` overrides that:
+
+```sh
+nfs-tests/update-known.py ci.log
+nfs-tests/xfstests.sh | tee /dev/stderr | nfs-tests/update-known.py
+```
+
+Suites:
 
 - [pjdfstest](https://github.com/pjd/pjdfstest), POSIX syscall conformance.
   Build needs `autoconf` and `automake`.
@@ -50,7 +72,7 @@ git submodule update --init
 
 - [cthon04](https://github.com/linux-nfs/cthon04), Connectathon NFS tests.
   Build needs `libtirpc` and `pkg-config`; the general suite needs `groff`.
-  Lock tests use NLM, so `rpcbind` and `rpc.statd` must be running.
+  Lock tests (skipped by default) use NLM, so `rpcbind` and `rpc.statd` must be running.
 
   ```sh
   nfs-tests/cthon-build.sh
@@ -58,8 +80,9 @@ git submodule update --init
   ```
 
 - [xfstests](https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git), the kernel's
-  file system regression suite, from nixpkgs (`xfstests-check` on PATH). Serves
-  separate test and scratch exports; extra args go to `check` (default `-g quick`).
+  file system regression suite. It serves separate test and scratch exports, and
+  extra arguments go to `check` (default `-g quick`). Dependencies are listed
+  in the "Ubuntu or Debian" section of [nfs-tests/xfstests/README](nfs-tests/xfstests/README).
 
   ```sh
   nfs-tests/xfstests.sh [--update] [-g quick | generic/001 ...]
