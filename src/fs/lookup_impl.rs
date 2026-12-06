@@ -33,11 +33,11 @@ impl MirrorInner {
 
             let child_path = match args.name.as_str() {
                 "." => parent.path.clone(),
-                ".." => self.dot_dot_path(&parent.path)?,
+                ".." => self.dot_dot_path(&parent.path),
                 _ => parent.path.join(args.name.as_str()),
             };
             let child_meta = Self::metadata(&child_path)?;
-            let child_handle = self.handle_for_path(&child_path)?;
+            let child_handle = self.handle_for_metadata(&child_path, &child_meta)?;
 
             Ok(lookup::Success {
                 file: child_handle,

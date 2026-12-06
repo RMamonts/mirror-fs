@@ -34,10 +34,11 @@ impl MirrorInner {
         let do_symlink = || -> Result<symlink::Success, OpError> {
             let link_path = dir.path.join(args.object.name.as_str());
             std::os::unix::fs::symlink(args.path.as_path(), &link_path)?;
-            self.chown_to_caller(&dir.path, &link_path, creds)?;
+            self.chown_to_caller(&dir.meta, &link_path, creds)?;
 
-            let attr = self.attr_from_metadata(&Self::metadata(&link_path)?);
-            let handle = self.handle_for_path(&link_path)?;
+            let link_meta = Self::metadata(&link_path)?;
+            let attr = self.attr_from_metadata(&link_meta);
+            let handle = self.handle_for_metadata(&link_path, &link_meta)?;
 
             Ok(symlink::Success {
                 file: Some(handle),

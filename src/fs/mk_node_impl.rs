@@ -56,11 +56,12 @@ impl MirrorInner {
             if unsafe { libc::mknod(c_path.as_ptr(), mode, dev) } != 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
-            self.chown_to_caller(&dir.path, &node_path, creds)?;
+            self.chown_to_caller(&dir.meta, &node_path, creds)?;
             self.apply_set_attr(&node_path, &attr, creds)?;
 
-            let attr = self.attr_from_metadata(&Self::metadata(&node_path)?);
-            let handle = self.handle_for_path(&node_path)?;
+            let node_meta = Self::metadata(&node_path)?;
+            let attr = self.attr_from_metadata(&node_meta);
+            let handle = self.handle_for_metadata(&node_path, &node_meta)?;
 
             Ok(mk_node::Success {
                 file: Some(handle),

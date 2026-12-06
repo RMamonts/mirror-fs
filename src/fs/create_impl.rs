@@ -88,12 +88,13 @@ impl MirrorInner {
             }
 
             if created {
-                self.chown_to_caller(&dir.path, &child_path, creds)?;
+                self.chown_to_caller(&dir.meta, &child_path, creds)?;
             }
             self.apply_set_attr(&child_path, &apply_attr, creds)?;
 
-            let attr = self.attr_from_metadata(&Self::metadata(&child_path)?);
-            let handle = self.handle_for_path(&child_path)?;
+            let child_meta = Self::metadata(&child_path)?;
+            let attr = self.attr_from_metadata(&child_meta);
+            let handle = self.handle_for_metadata(&child_path, &child_meta)?;
 
             Ok(create::Success {
                 file: Some(handle),

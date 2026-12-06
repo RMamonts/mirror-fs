@@ -74,14 +74,7 @@ impl MirrorInner {
         let live_wcc =
             || (self.wcc_data(&from_dir.path, from_before), self.wcc_data(&to_dir.path, to_before));
 
-        let from_dir_meta = match Self::metadata(&from_dir.path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                let (from_dir_wcc, to_dir_wcc) = live_wcc();
-                return Err(rename::Fail { error, from_dir_wcc, to_dir_wcc });
-            }
-        };
-        if let Err(error) = self.check_sticky(creds, &from_dir_meta, from_meta.uid()) {
+        if let Err(error) = self.check_sticky(creds, &from_dir.meta, from_meta.uid()) {
             let (from_dir_wcc, to_dir_wcc) = live_wcc();
             return Err(rename::Fail { error, from_dir_wcc, to_dir_wcc });
         }
@@ -95,14 +88,7 @@ impl MirrorInner {
         }
 
         if let Ok(target_meta) = Self::metadata(&to_path) {
-            let to_dir_meta = match Self::metadata(&to_dir.path) {
-                Ok(meta) => meta,
-                Err(error) => {
-                    let (from_dir_wcc, to_dir_wcc) = unchanged_wcc();
-                    return Err(rename::Fail { error, from_dir_wcc, to_dir_wcc });
-                }
-            };
-            if let Err(error) = self.check_sticky(creds, &to_dir_meta, target_meta.uid()) {
+            if let Err(error) = self.check_sticky(creds, &to_dir.meta, target_meta.uid()) {
                 let (from_dir_wcc, to_dir_wcc) = unchanged_wcc();
                 return Err(rename::Fail { error, from_dir_wcc, to_dir_wcc });
             }

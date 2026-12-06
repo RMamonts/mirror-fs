@@ -36,19 +36,20 @@ impl MirrorInner {
         let do_mk_dir = || -> Result<mk_dir::Success, OpError> {
             let child_path = dir.path.join(args.object.name.as_str());
             std::fs::create_dir(&child_path)?;
-            self.chown_to_caller(&dir.path, &child_path, creds)?;
+            self.chown_to_caller(&dir.meta, &child_path, creds)?;
             // A directory created inside a set-group-ID directory inherits the
             // set-group-ID bit (Linux `inode_init_owner()`); keep it when applying
             // the requested mode, which would otherwise clear it.
             let mut new_attr = args.attr;
-            if let (Some(mode), Ok(parent)) = (new_attr.mode, Self::metadata(&dir.path)) {
-                if parent.st_mode() & 0o2000 != 0 {
+            if let Some(mode) = new_attr.mode {
+                if dir.meta.st_mode() & 0o2000 != 0 {
                     new_attr.mode = Some(mode | 0o2000);
                 }
             }
             self.apply_set_attr(&child_path, &new_attr, creds)?;
-            let attr = self.attr_from_metadata(&Self::metadata(&child_path)?);
-            let handle = self.handle_for_path(&child_path)?;
+            let child_meta = Self::metadata(&child_path)?;
+            let attr = self.attr_from_metadata(&child_meta);
+            let handle = self.handle_for_metadata(&child_path, &child_meta)?;
 
             Ok(mk_dir::Success {
                 file: Some(handle),

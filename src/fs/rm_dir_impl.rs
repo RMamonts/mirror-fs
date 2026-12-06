@@ -40,8 +40,7 @@ impl MirrorInner {
                 return Err(vfs::Error::NotDir.into());
             }
 
-            let dir_meta = Self::metadata(&dir.path)?;
-            self.check_sticky(creds, &dir_meta, child_meta.uid())?;
+            self.check_sticky(creds, &dir.meta, child_meta.uid())?;
 
             std::fs::remove_dir(&child_path)?;
             self.remove_cached_path(&child_path);

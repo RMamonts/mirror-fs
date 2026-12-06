@@ -93,6 +93,7 @@ pub struct MirrorFS {
 /// Shared inner state for [`MirrorFS`], cloned into `spawn_blocking` tasks.
 #[derive(Debug)]
 pub(super) struct MirrorInner {
+    root: PathBuf,
     fs_map: RwLock<FsMap>,
     generation: u64,
     // has to be an atomic because assigning a BackendId requires wrapping in Arc
@@ -113,7 +114,8 @@ impl MirrorFS {
             Arc::new(auth::posix::PosixAuthorizer::new(root_squash));
         Self {
             inner: Arc::new(MirrorInner {
-                fs_map: RwLock::new(FsMap::new(root)),
+                fs_map: RwLock::new(FsMap::new(root.clone())),
+                root,
                 generation,
                 fs_id_tag: AtomicU64::new(0),
                 authorizer,
@@ -174,11 +176,21 @@ impl MirrorInner {
     }
 
     fn path_for_handle(&self, handle: &file::Handle) -> Result<PathBuf, vfs::Error> {
+        self.resolve_path_and_meta(handle).map(|(path, _)| path)
+    }
+
+    fn resolve_path_and_meta(
+        &self,
+        handle: &file::Handle,
+    ) -> Result<(PathBuf, Metadata), vfs::Error> {
         let candidates =
             self.fs_map.read().expect("fsmap lock poisoned").candidate_paths_for_handle(handle)?;
 
         let (key, paths) = match candidates {
-            HandleCandidates::Root(path) => return Ok(path),
+            HandleCandidates::Root(path) => {
+                let meta = Self::metadata(&path)?;
+                return Ok((path, meta));
+            }
             HandleCandidates::Paths { key, paths } => (key, paths),
         };
 
@@ -189,7 +201,7 @@ impl MirrorInner {
         for path in paths {
             if let Ok(meta) = std::fs::symlink_metadata(&path) {
                 if ObjectKey::from_metadata(&meta) == key {
-                    return Ok(path);
+                    return Ok((path, meta));
                 }
             }
         }
@@ -199,6 +211,22 @@ impl MirrorInner {
 
     fn handle_for_path(&self, path: &Path) -> Result<file::Handle, vfs::Error> {
         let key = ObjectKey::for_path(path)?;
+        self.handle_for_path_with_key(path, key)
+    }
+
+    fn handle_for_metadata(
+        &self,
+        path: &Path,
+        meta: &Metadata,
+    ) -> Result<file::Handle, vfs::Error> {
+        self.handle_for_path_with_key(path, ObjectKey::from_metadata(meta))
+    }
+
+    fn handle_for_path_with_key(
+        &self,
+        path: &Path,
+        key: ObjectKey,
+    ) -> Result<file::Handle, vfs::Error> {
         {
             let fsmap = self.fs_map.read().expect("fsmap lock poisoned");
             let relative = fsmap.relative_path(path)?;
@@ -215,6 +243,9 @@ impl MirrorInner {
         &self,
         items: &[(PathBuf, ObjectKey)],
     ) -> Vec<Result<file::Handle, vfs::Error>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
         self.fs_map.write().expect("fsmap lock poisoned").ensure_handles_for_paths(items)
     }
 
@@ -236,8 +267,7 @@ impl MirrorInner {
 
     /// Resolves `handle` to its path and current attributes.
     fn resolve(&self, handle: &file::Handle) -> Result<Resolved, OpError> {
-        let path = self.path_for_handle(handle)?;
-        let meta = Self::metadata(&path)?;
+        let (path, meta) = self.resolve_path_and_meta(handle)?;
         let attr = self.attr_from_metadata(&meta);
         Ok(Resolved { path, meta, attr })
     }
@@ -399,12 +429,11 @@ impl MirrorInner {
     /// object then stays owned by the server user instead of failing the create.
     fn chown_to_caller(
         &self,
-        parent: &Path,
+        parent_meta: &Metadata,
         path: &Path,
         creds: &auth::Credentials,
     ) -> Result<(), vfs::Error> {
-        let parent_meta = Self::metadata(parent)?;
-        let (uid, gid) = Self::new_object_owner(creds, &parent_meta);
+        let (uid, gid) = Self::new_object_owner(creds, parent_meta);
         match Self::lchown(path, Some(uid), Some(gid)) {
             Err(vfs::Error::Permission) if !Self::server_is_privileged() => Ok(()),
             result => result,
@@ -649,11 +678,11 @@ impl MirrorInner {
 
     /// The path `..` of `dir_path` names: its parent, except at the export root,
     /// which is its own parent so that clients can't walk out of the export.
-    fn dot_dot_path(&self, dir_path: &Path) -> Result<PathBuf, vfs::Error> {
-        if dir_path == self.exported_root_path()? {
-            Ok(dir_path.to_path_buf())
+    fn dot_dot_path(&self, dir_path: &Path) -> PathBuf {
+        if dir_path == self.root {
+            dir_path.to_path_buf()
         } else {
-            Ok(dir_path.parent().map(PathBuf::from).unwrap_or(dir_path.to_path_buf()))
+            dir_path.parent().map(PathBuf::from).unwrap_or_else(|| dir_path.to_path_buf())
         }
     }
 
@@ -664,7 +693,7 @@ impl MirrorInner {
         dir_path: &Path,
     ) -> Result<Vec<(file::Name, PathBuf, Metadata)>, vfs::Error> {
         let mut entries = Vec::new();
-        let dot_dot = self.dot_dot_path(dir_path)?;
+        let dot_dot = self.dot_dot_path(dir_path);
         for (name, path) in [(".", dir_path.to_path_buf()), ("..", dot_dot)] {
             let name = file::Name::new(name.to_owned()).map_err(|_| vfs::Error::InvalidArgument)?;
             let metadata = Self::metadata(&path)?;
@@ -685,10 +714,5 @@ impl MirrorInner {
         // Deterministic order is required for index-based READDIR(PLUS) cookie pagination.
         entries[2..].sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
         Ok(entries)
-    }
-
-    fn exported_root_path(&self) -> Result<PathBuf, vfs::Error> {
-        let root = self.fs_map.read().expect("fsmap lock poisoned").root_handle();
-        self.path_for_handle(&root)
     }
 }
