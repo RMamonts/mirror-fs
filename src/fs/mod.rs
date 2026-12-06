@@ -177,28 +177,21 @@ impl MirrorInner {
         let candidates =
             self.fs_map.read().expect("fsmap lock poisoned").candidate_paths_for_handle(handle)?;
 
-        let (id, key, paths) = match candidates {
+        let (key, paths) = match candidates {
             HandleCandidates::Root(path) => return Ok(path),
-            HandleCandidates::Paths { id, key, paths } => (id, key, paths),
+            HandleCandidates::Paths { key, paths } => (key, paths),
         };
 
-        // Verify `(dev, ino)` to catch host-side remove or inode replacement
-        let mut stale_paths = Vec::new();
+        // Verify `(dev, ino)` to catch host-side remove or inode replacement.
+        // Intentionally do not prune missing paths here: during concurrent
+        // rename/unlink another task may still be updating `FsMap`, and eager
+        // pruning can permanently invalidate a valid handle.
         for path in paths {
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if ObjectKey::from_metadata(&meta) == key => return Ok(path),
-                Ok(_) => stale_paths.push(path),
-                Err(err) if err.kind() == ErrorKind::NotFound => stale_paths.push(path),
-                Err(_) => {}
+            if let Ok(meta) = std::fs::symlink_metadata(&path) {
+                if ObjectKey::from_metadata(&meta) == key {
+                    return Ok(path);
+                }
             }
-        }
-
-        if !stale_paths.is_empty() {
-            self.fs_map.write().expect("fsmap lock poisoned").prune_stale_paths(
-                id,
-                key,
-                &stale_paths,
-            );
         }
 
         Err(vfs::Error::StaleFile)

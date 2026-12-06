@@ -45,7 +45,7 @@ pub(crate) enum HandleCandidates {
     /// The handle refers to the export root (`id == 1`).
     Root(PathBuf),
     /// The handle refers to a non-root object with one or more known path aliases.
-    Paths { id: u64, key: ObjectKey, paths: Vec<PathBuf> },
+    Paths { key: ObjectKey, paths: Vec<PathBuf> },
 }
 
 impl FsMap {
@@ -107,36 +107,7 @@ impl FsMap {
         let key = self.id_to_key.get(&id).copied().ok_or(vfs::Error::StaleFile)?;
         let paths = self.key_to_paths.get(&key).ok_or(vfs::Error::StaleFile)?;
         let full_paths = paths.iter().map(|rel| self.to_full_path(rel)).collect();
-        Ok(HandleCandidates::Paths { id, key, paths: full_paths })
-    }
-
-    pub(crate) fn prune_stale_paths(
-        &mut self,
-        id: u64,
-        key: ObjectKey,
-        stale_full_paths: &[PathBuf],
-    ) {
-        if self.id_to_key.get(&id) != Some(&key) {
-            return;
-        }
-        for full in stale_full_paths {
-            let Ok(relative) = full.strip_prefix(&self.root) else {
-                continue;
-            };
-            if self.relative_to_key.get(relative) == Some(&key) {
-                self.relative_to_key.remove(relative);
-                if let Some(paths) = self.key_to_paths.get_mut(&key) {
-                    paths.remove(relative);
-                }
-            }
-        }
-        if self.key_to_paths.get(&key).is_some_and(BTreeSet::is_empty) {
-            self.key_to_paths.remove(&key);
-            if self.key_to_id.get(&key) == Some(&id) {
-                self.key_to_id.remove(&key);
-            }
-            self.id_to_key.remove(&id);
-        }
+        Ok(HandleCandidates::Paths { key, paths: full_paths })
     }
 
     pub(crate) fn relative_path(&self, path: &Path) -> Result<PathBuf, vfs::Error> {
