@@ -41,6 +41,7 @@ impl ObjectKey {
 
 /// Candidate paths returned from a read-locked [`FsMap`] lookup so the caller
 /// can `lstat` outside the lock.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HandleCandidates {
     /// The handle refers to the export root (`id == 1`).
     Root(PathBuf),
@@ -68,30 +69,6 @@ impl FsMap {
 
     pub fn root_handle(&self) -> file::Handle {
         self.encode_handle(1)
-    }
-
-    pub fn path_for_handle(&self, handle: &file::Handle) -> Result<PathBuf, vfs::Error> {
-        let id = self.decode_handle(handle)?;
-        if id == 1 {
-            return Ok(self.root.clone());
-        }
-
-        let key = self.id_to_key.get(&id).ok_or(vfs::Error::StaleFile)?;
-        let paths = self.key_to_paths.get(key).ok_or(vfs::Error::StaleFile)?;
-
-        // Prefer a live path, but do not mutate mappings here.
-        // During in-flight rename/unlink operations another task may still update
-        // aliases; eager pruning here can invalidate a valid handle and cause EIO.
-        for relative in paths {
-            let full = self.to_full_path(relative);
-            if let Ok(meta) = std::fs::symlink_metadata(&full) {
-                if ObjectKey::from_metadata(&meta) == *key {
-                    return Ok(full);
-                }
-            }
-        }
-
-        Err(vfs::Error::StaleFile)
     }
 
     pub(crate) fn candidate_paths_for_handle(
@@ -156,15 +133,6 @@ impl FsMap {
         self.key_to_paths.insert(key, paths);
         self.relative_to_key.insert(relative, key);
         self.encode_handle(id)
-    }
-
-    pub fn ensure_handle_for_path(&mut self, path: &Path) -> Result<file::Handle, vfs::Error> {
-        let relative = self.relative_path(path)?;
-        if relative.as_os_str().is_empty() {
-            return Ok(self.root_handle());
-        }
-        let key = ObjectKey::for_path(path)?;
-        Ok(self.ensure_handle_for_relative(relative, key))
     }
 
     pub(crate) fn ensure_handles_for_paths(
