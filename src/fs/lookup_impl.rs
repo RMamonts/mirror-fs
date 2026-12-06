@@ -1,9 +1,9 @@
 use nfs_mamont::auth::Credential;
-use nfs_mamont::vfs::lookup;
+use nfs_mamont::vfs::{self, lookup};
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError};
+use super::{MirrorFS, MirrorInner};
 
 impl lookup::Lookup for MirrorFS {
     async fn lookup(
@@ -22,12 +22,10 @@ impl MirrorInner {
         args: lookup::Args,
         creds: &auth::Credentials,
     ) -> Result<lookup::Success, lookup::Fail> {
-        let parent = match self.resolve(&args.parent) {
-            Ok(resolved) => resolved,
-            Err(OpError(error)) => return Err(lookup::Fail { error, dir_attr: None }),
-        };
+        let parent =
+            self.resolve(&args.parent).map_err(|error| lookup::Fail { error, dir_attr: None })?;
 
-        let lookup_child = || -> Result<lookup::Success, OpError> {
+        let lookup_child = || -> Result<lookup::Success, vfs::Error> {
             Self::validate_directory(&parent.attr)?;
             self.check_access(creds, &parent.meta, auth::Access::Search)?;
 
@@ -46,6 +44,6 @@ impl MirrorInner {
             })
         };
 
-        lookup_child().map_err(|OpError(error)| lookup::Fail { error, dir_attr: Some(parent.attr) })
+        lookup_child().map_err(|error| lookup::Fail { error, dir_attr: Some(parent.attr) })
     }
 }

@@ -5,7 +5,7 @@ use nfs_mamont::vfs::{self, rename};
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, EMPTY_WCC};
 
 impl rename::Rename for MirrorFS {
     async fn rename(
@@ -33,18 +33,12 @@ impl MirrorInner {
                 to_dir_wcc: EMPTY_WCC,
             });
         }
-        let from_dir = match self.resolve_dir_modify(creds, &args.from.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => {
-                return Err(rename::Fail { error, from_dir_wcc: EMPTY_WCC, to_dir_wcc: EMPTY_WCC });
-            }
-        };
-        let to_dir = match self.resolve_dir_modify(creds, &args.to.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => {
-                return Err(rename::Fail { error, from_dir_wcc: EMPTY_WCC, to_dir_wcc: EMPTY_WCC });
-            }
-        };
+        let from_dir = self.resolve_dir_modify(creds, &args.from.dir).map_err(|error| {
+            rename::Fail { error, from_dir_wcc: EMPTY_WCC, to_dir_wcc: EMPTY_WCC }
+        })?;
+        let to_dir = self.resolve_dir_modify(creds, &args.to.dir).map_err(|error| {
+            rename::Fail { error, from_dir_wcc: EMPTY_WCC, to_dir_wcc: EMPTY_WCC }
+        })?;
 
         let from_before = from_dir.wcc_before();
         let to_before = to_dir.wcc_before();

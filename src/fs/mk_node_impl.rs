@@ -22,13 +22,11 @@ impl MirrorInner {
         args: mk_node::Args,
         creds: &auth::Credentials,
     ) -> Result<mk_node::Success, mk_node::Fail> {
-        if let Err(error) = Self::ensure_name_allowed(&args.object.name) {
-            return Err(mk_node::Fail { error, dir_wcc: EMPTY_WCC });
-        }
-        let dir = match self.resolve_dir_modify(creds, &args.object.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => return Err(mk_node::Fail { error, dir_wcc: EMPTY_WCC }),
-        };
+        Self::ensure_name_allowed(&args.object.name)
+            .map_err(|error| mk_node::Fail { error, dir_wcc: EMPTY_WCC })?;
+        let dir = self
+            .resolve_dir_modify(creds, &args.object.dir)
+            .map_err(|error| mk_node::Fail { error, dir_wcc: EMPTY_WCC })?;
 
         let (kind, mut attr, device) = match args.what {
             mk_node::What::Char(attr, device) => (libc::S_IFCHR, attr, Some(device)),

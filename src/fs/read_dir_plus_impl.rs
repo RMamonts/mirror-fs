@@ -5,7 +5,7 @@ use nfs_mamont::vfs::{self, read_dir, read_dir_plus};
 use crate::auth;
 use crate::fs_map::ObjectKey;
 
-use super::{MirrorFS, MirrorInner, OpError};
+use super::{MirrorFS, MirrorInner};
 
 impl read_dir_plus::ReadDirPlus for MirrorFS {
     async fn read_dir_plus(
@@ -24,20 +24,18 @@ impl MirrorInner {
         args: read_dir_plus::Args,
         creds: &auth::Credentials,
     ) -> Result<read_dir_plus::Success, read_dir_plus::Fail> {
-        let dir = match self.resolve_read(creds, &args.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => return Err(read_dir_plus::Fail { error, dir_attr: None }),
-        };
-        if let Err(error) = self.check_access(creds, &dir.meta, auth::Access::Search) {
-            return Err(read_dir_plus::Fail { error, dir_attr: None });
-        }
+        let dir = self
+            .resolve_read(creds, &args.dir)
+            .map_err(|error| read_dir_plus::Fail { error, dir_attr: None })?;
+        self.check_access(creds, &dir.meta, auth::Access::Search)
+            .map_err(|error| read_dir_plus::Fail { error, dir_attr: None })?;
 
-        let read_entries = || -> Result<read_dir_plus::Success, OpError> {
+        let read_entries = || -> Result<read_dir_plus::Success, vfs::Error> {
             Self::validate_directory(&dir.attr)?;
 
             let verifier = Self::cookie_verifier_for_attr(&dir.attr);
             if !args.cookie.is_zero() && args.cookie_verifier != verifier {
-                return Err(vfs::Error::BadCookie.into());
+                return Err(vfs::Error::BadCookie);
             }
 
             let entries = self.list_directory_entries(&dir.path)?;
@@ -78,7 +76,6 @@ impl MirrorInner {
             })
         };
 
-        read_entries()
-            .map_err(|OpError(error)| read_dir_plus::Fail { error, dir_attr: Some(dir.attr) })
+        read_entries().map_err(|error| read_dir_plus::Fail { error, dir_attr: Some(dir.attr) })
     }
 }

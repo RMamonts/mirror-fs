@@ -25,13 +25,11 @@ impl MirrorInner {
         args: create::Args,
         creds: &auth::Credentials,
     ) -> Result<create::Success, create::Fail> {
-        if let Err(error) = Self::ensure_name_allowed(&args.object.name) {
-            return Err(create::Fail { error, wcc_data: EMPTY_WCC });
-        }
-        let dir = match self.resolve_dir_modify(creds, &args.object.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => return Err(create::Fail { error, wcc_data: EMPTY_WCC }),
-        };
+        Self::ensure_name_allowed(&args.object.name)
+            .map_err(|error| create::Fail { error, wcc_data: EMPTY_WCC })?;
+        let dir = self
+            .resolve_dir_modify(creds, &args.object.dir)
+            .map_err(|error| create::Fail { error, wcc_data: EMPTY_WCC })?;
         let before = dir.wcc_before();
 
         let do_create = || -> Result<create::Success, OpError> {

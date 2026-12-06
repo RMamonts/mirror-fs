@@ -27,10 +27,9 @@ impl MirrorInner {
         if matches!(args.object.name.as_str(), "." | "..") {
             return Err(rm_dir::Fail { error: vfs::Error::InvalidArgument, dir_wcc: EMPTY_WCC });
         }
-        let dir = match self.resolve_dir_modify(creds, &args.object.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => return Err(rm_dir::Fail { error, dir_wcc: EMPTY_WCC }),
-        };
+        let dir = self
+            .resolve_dir_modify(creds, &args.object.dir)
+            .map_err(|error| rm_dir::Fail { error, dir_wcc: EMPTY_WCC })?;
         let before = dir.wcc_before();
 
         let do_rm_dir = || -> Result<rm_dir::Success, OpError> {

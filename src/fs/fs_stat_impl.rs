@@ -20,25 +20,18 @@ impl fs_stat::FsStat for MirrorFS {
 
 impl MirrorInner {
     fn fs_stat_sync(&self, args: fs_stat::Args) -> Result<fs_stat::Success, fs_stat::Fail> {
-        let path = match self.path_for_handle(&args.root) {
-            Ok(path) => path,
-            Err(error) => return Err(fs_stat::Fail { error, root_attr: None }),
-        };
+        let root =
+            self.resolve(&args.root).map_err(|error| fs_stat::Fail { error, root_attr: None })?;
 
         // Report real stats of export's underlying FS.
         // Some tests rely on `df`, and it hides zero sized FSs in output
-        let stat = match statvfs(&path) {
-            Ok(stat) => stat,
-            Err(error) => {
-                return Err(fs_stat::Fail {
-                    error: Self::io_error_to_vfs(&error),
-                    root_attr: self.file_attr(&path),
-                })
-            }
-        };
+        let stat = statvfs(&root.path).map_err(|error| fs_stat::Fail {
+            error: Self::io_error_to_vfs(&error),
+            root_attr: Some(root.attr.clone()),
+        })?;
         let block_size = stat.f_frsize as u64;
         Ok(fs_stat::Success {
-            root_attr: self.file_attr(&path),
+            root_attr: Some(root.attr),
             total_bytes: stat.f_blocks as u64 * block_size,
             free_bytes: stat.f_bfree as u64 * block_size,
             available_bytes: stat.f_bavail as u64 * block_size,

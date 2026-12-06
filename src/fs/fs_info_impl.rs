@@ -16,12 +16,10 @@ impl fs_info::FsInfo for MirrorFS {
 
 impl MirrorInner {
     fn fs_info_sync(&self, args: fs_info::Args) -> Result<fs_info::Success, fs_info::Fail> {
-        let path = match self.path_for_handle(&args.root) {
-            Ok(path) => path,
-            Err(error) => return Err(fs_info::Fail { error, root_attr: None }),
-        };
+        let root =
+            self.resolve(&args.root).map_err(|error| fs_info::Fail { error, root_attr: None })?;
         Ok(fs_info::Success {
-            root_attr: self.file_attr(&path),
+            root_attr: Some(root.attr),
             read_max: READ_WRITE_MAX,
             read_pref: READ_WRITE_MAX,
             read_mult: 1,

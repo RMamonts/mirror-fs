@@ -3,7 +3,7 @@ use nfs_mamont::vfs::{self, file, set_attr};
 
 use crate::auth::{self, Access};
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, EMPTY_WCC};
 
 impl set_attr::SetAttr for MirrorFS {
     async fn set_attr(
@@ -22,10 +22,9 @@ impl MirrorInner {
         args: set_attr::Args,
         creds: &auth::Credentials,
     ) -> Result<set_attr::Success, set_attr::Fail> {
-        let resolved = match self.resolve(&args.file) {
-            Ok(resolved) => resolved,
-            Err(OpError(error)) => return Err(set_attr::Fail { error, wcc_data: EMPTY_WCC }),
-        };
+        let resolved = self
+            .resolve(&args.file)
+            .map_err(|error| set_attr::Fail { error, wcc_data: EMPTY_WCC })?;
         let before = resolved.wcc_before();
         let path = resolved.path;
         let current_attr = resolved.attr;
@@ -47,7 +46,7 @@ impl MirrorInner {
             }
         }
 
-        let do_set_attr = || -> Result<set_attr::Success, OpError> {
+        let do_set_attr = || -> Result<set_attr::Success, vfs::Error> {
             self.apply_set_attr(&path, &new_attr, creds)?;
             // An explicitly requested mode wins over dropping set-user/group-ID.
             if new_attr.size.is_some() && new_attr.mode.is_none() {
@@ -56,10 +55,8 @@ impl MirrorInner {
             Ok(set_attr::Success { wcc_data: self.wcc_data(&path, before) })
         };
 
-        do_set_attr().map_err(|OpError(error)| set_attr::Fail {
-            error,
-            wcc_data: self.wcc_data(&path, before),
-        })
+        do_set_attr()
+            .map_err(|error| set_attr::Fail { error, wcc_data: self.wcc_data(&path, before) })
     }
 
     /// Permission checks for SETATTR, split by attribute (Linux `setattr_prepare()`):

@@ -175,10 +175,6 @@ impl MirrorInner {
         read_dir::CookieVerifier::new(raw)
     }
 
-    fn path_for_handle(&self, handle: &file::Handle) -> Result<PathBuf, vfs::Error> {
-        self.resolve_path_and_meta(handle).map(|(path, _)| path)
-    }
-
     fn resolve_path_and_meta(
         &self,
         handle: &file::Handle,
@@ -266,7 +262,7 @@ impl MirrorInner {
     }
 
     /// Resolves `handle` to its path and current attributes.
-    fn resolve(&self, handle: &file::Handle) -> Result<Resolved, OpError> {
+    fn resolve(&self, handle: &file::Handle) -> Result<Resolved, vfs::Error> {
         let (path, meta) = self.resolve_path_and_meta(handle)?;
         let attr = self.attr_from_metadata(&meta);
         Ok(Resolved { path, meta, attr })
@@ -280,10 +276,10 @@ impl MirrorInner {
         creds: &auth::Credentials,
         handle: &file::Handle,
         access: auth::Access,
-    ) -> Result<Resolved, OpError> {
+    ) -> Result<Resolved, vfs::Error> {
         let resolved = self.resolve(handle)?;
         if !self.authorizer.allows(creds, &resolved.attr, access) {
-            return Err(vfs::Error::Access.into());
+            return Err(vfs::Error::Access);
         }
         Ok(resolved)
     }
@@ -293,7 +289,7 @@ impl MirrorInner {
         &self,
         creds: &auth::Credentials,
         handle: &file::Handle,
-    ) -> Result<Resolved, OpError> {
+    ) -> Result<Resolved, vfs::Error> {
         self.resolve_access(creds, handle, auth::Access::Read)
     }
 
@@ -302,7 +298,7 @@ impl MirrorInner {
         &self,
         creds: &auth::Credentials,
         handle: &file::Handle,
-    ) -> Result<Resolved, OpError> {
+    ) -> Result<Resolved, vfs::Error> {
         self.resolve_access(creds, handle, auth::Access::Modify)
     }
 
@@ -311,7 +307,7 @@ impl MirrorInner {
         &self,
         creds: &auth::Credentials,
         handle: &file::Handle,
-    ) -> Result<Resolved, OpError> {
+    ) -> Result<Resolved, vfs::Error> {
         self.resolve_access(creds, handle, auth::Access::ModifyDir)
     }
 

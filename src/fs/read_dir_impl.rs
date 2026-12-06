@@ -4,7 +4,7 @@ use nfs_mamont::vfs::{self, read_dir};
 use crate::auth;
 use crate::fs_map::ObjectKey;
 
-use super::{MirrorFS, MirrorInner, OpError};
+use super::{MirrorFS, MirrorInner};
 
 impl read_dir::ReadDir for MirrorFS {
     async fn read_dir(
@@ -23,17 +23,16 @@ impl MirrorInner {
         args: read_dir::Args,
         creds: &auth::Credentials,
     ) -> Result<read_dir::Success, read_dir::Fail> {
-        let dir = match self.resolve_read(creds, &args.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => return Err(read_dir::Fail { error, dir_attr: None }),
-        };
+        let dir = self
+            .resolve_read(creds, &args.dir)
+            .map_err(|error| read_dir::Fail { error, dir_attr: None })?;
 
-        let read_entries = || -> Result<read_dir::Success, OpError> {
+        let read_entries = || -> Result<read_dir::Success, vfs::Error> {
             Self::validate_directory(&dir.attr)?;
 
             let verifier = Self::cookie_verifier_for_attr(&dir.attr);
             if !args.cookie.is_zero() && args.cookie_verifier != verifier {
-                return Err(vfs::Error::BadCookie.into());
+                return Err(vfs::Error::BadCookie);
             }
 
             let entries = self.list_directory_entries(&dir.path)?;
@@ -67,6 +66,6 @@ impl MirrorInner {
             })
         };
 
-        read_entries().map_err(|OpError(error)| read_dir::Fail { error, dir_attr: Some(dir.attr) })
+        read_entries().map_err(|error| read_dir::Fail { error, dir_attr: Some(dir.attr) })
     }
 }

@@ -24,13 +24,11 @@ impl MirrorInner {
         args: remove::Args,
         creds: &auth::Credentials,
     ) -> Result<remove::Success, remove::Fail> {
-        if let Err(error) = Self::ensure_name_allowed(&args.object.name) {
-            return Err(remove::Fail { error, dir_wcc: EMPTY_WCC });
-        }
-        let dir = match self.resolve_dir_modify(creds, &args.object.dir) {
-            Ok(dir) => dir,
-            Err(OpError(error)) => return Err(remove::Fail { error, dir_wcc: EMPTY_WCC }),
-        };
+        Self::ensure_name_allowed(&args.object.name)
+            .map_err(|error| remove::Fail { error, dir_wcc: EMPTY_WCC })?;
+        let dir = self
+            .resolve_dir_modify(creds, &args.object.dir)
+            .map_err(|error| remove::Fail { error, dir_wcc: EMPTY_WCC })?;
         let before = dir.wcc_before();
 
         let do_remove = || -> Result<remove::Success, OpError> {

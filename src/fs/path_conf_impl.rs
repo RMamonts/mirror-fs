@@ -15,12 +15,10 @@ impl path_conf::PathConf for MirrorFS {
 
 impl MirrorInner {
     fn path_conf_sync(&self, args: path_conf::Args) -> Result<path_conf::Success, path_conf::Fail> {
-        let path = match self.path_for_handle(&args.file) {
-            Ok(path) => path,
-            Err(error) => return Err(path_conf::Fail { error, file_attr: None }),
-        };
+        let file =
+            self.resolve(&args.file).map_err(|error| path_conf::Fail { error, file_attr: None })?;
         Ok(path_conf::Success {
-            file_attr: self.file_attr(&path),
+            file_attr: Some(file.attr),
             link_max: u32::MAX,
             name_max: vfs::MAX_NAME_LEN as u32,
             no_trunc: true,
