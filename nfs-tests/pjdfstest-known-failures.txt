@@ -1341,7 +1341,6 @@ ftruncate/05.t 11
 ftruncate/05.t 12
 ftruncate/05.t 13
 ftruncate/06.t 4
-ftruncate/12.t 2
 link/00.t 12
 link/00.t 13
 link/00.t 14
@@ -5736,7 +5735,6 @@ truncate/05.t 11
 truncate/05.t 12
 truncate/05.t 13
 truncate/06.t 4
-truncate/12.t 2
 unlink/00.t 10
 unlink/00.t 11
 unlink/00.t 12

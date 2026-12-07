@@ -2,7 +2,6 @@
 # Regenerate with `nfs-tests/cthon.sh --update`.
 basic/test1
 basic/test2
-basic/test6
 general/all
 lock/tlock64
 lock/tlocklfs
