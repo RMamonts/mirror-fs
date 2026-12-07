@@ -1,4 +1,3 @@
-use std::io::ErrorKind;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -35,10 +34,7 @@ where
     for export in exports {
         let fs = Arc::new(fs::MirrorFS::new(export.local_path.clone(), root_squash));
         let backend_id = context.add_backend(fs.clone()).ok_or_else(|| {
-            std::io::Error::new(
-                ErrorKind::Other,
-                format!("no free backend slot for export {}", export.mount_path),
-            )
+            std::io::Error::other(format!("no free backend slot for export {}", export.mount_path))
         })?;
         fs.set_backend_id(backend_id).await;
 
