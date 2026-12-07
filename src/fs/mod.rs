@@ -195,6 +195,22 @@ impl MirrorFS {
         }
     }
 
+    async fn remove_cached_path(&self, path: &Path) {
+        self.fsmap.write().await.remove_path(path);
+    }
+
+    async fn rename_cached_path(&self, from: &Path, to: &Path) -> Result<(), vfs::Error> {
+        self.fsmap.write().await.rename_path(from, to)
+    }
+
+    fn ensure_name_allowed(name: &file::Name) -> Result<(), vfs::Error> {
+        match name.as_str() {
+            "." => Err(vfs::Error::InvalidArgument),
+            ".." => Err(vfs::Error::Exist),
+            _ => Ok(()),
+        }
+    }
+
     fn c_path(path: &Path) -> Result<CString, vfs::Error> {
         CString::new(path.as_os_str().as_bytes()).map_err(|_| vfs::Error::InvalidArgument)
     }
@@ -246,22 +262,6 @@ impl MirrorFS {
             return Err(vfs::Error::InvalidArgument);
         }
         Ok(file)
-    }
-
-    async fn remove_cached_path(&self, path: &Path) {
-        self.fsmap.write().await.remove_path(path);
-    }
-
-    async fn rename_cached_path(&self, from: &Path, to: &Path) -> Result<(), vfs::Error> {
-        self.fsmap.write().await.rename_path(from, to)
-    }
-
-    fn ensure_name_allowed(name: &file::Name) -> Result<(), vfs::Error> {
-        match name.as_str() {
-            "." => Err(vfs::Error::InvalidArgument),
-            ".." => Err(vfs::Error::Exist),
-            _ => Ok(()),
-        }
     }
 
     fn io_error_to_vfs(error: &std::io::Error) -> vfs::Error {

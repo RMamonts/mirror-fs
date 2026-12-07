@@ -58,8 +58,7 @@ impl create::Create for MirrorFS {
                 // file outside the export), a FIFO or a device node. O_EXCL (.create_new)
                 // also refuses to create the target of a dangling symlink.
                 if !existed {
-                    match OpenOptions::new().write(true).create_new(true).open(&child_path).await
-                    {
+                    match OpenOptions::new().write(true).create_new(true).open(&child_path).await {
                         Ok(_) => {}
                         // Created concurrently since the check above.
                         Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
