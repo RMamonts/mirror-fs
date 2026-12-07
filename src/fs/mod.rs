@@ -380,18 +380,17 @@ impl MirrorFS {
                 .open(path)
                 .map_err(|error| Self::io_error_to_vfs(&error))?;
             let meta = file.metadata().map_err(|error| Self::io_error_to_vfs(&error))?;
-            let current_attr = Self::attr_from_metadata(&meta);
             let atime = match new_attr.atime {
-                set_attr::SetTime::DontChange => {
-                    Self::system_time_from_file_time(current_attr.atime)
-                }
+                set_attr::SetTime::DontChange => Self::system_time_from_file_time(
+                    Self::time_from_unix(meta.atime(), meta.atime_nsec()),
+                ),
                 set_attr::SetTime::ToServer => SystemTime::now(),
                 set_attr::SetTime::ToClient(time) => Self::system_time_from_file_time(time),
             };
             let mtime = match new_attr.mtime {
-                set_attr::SetTime::DontChange => {
-                    Self::system_time_from_file_time(current_attr.mtime)
-                }
+                set_attr::SetTime::DontChange => Self::system_time_from_file_time(
+                    Self::time_from_unix(meta.mtime(), meta.mtime_nsec()),
+                ),
                 set_attr::SetTime::ToServer => SystemTime::now(),
                 set_attr::SetTime::ToClient(time) => Self::system_time_from_file_time(time),
             };
