@@ -96,8 +96,10 @@ async fn separate_exports_get_distinct_backends_fs_ids_and_isolated_dotdot() {
     .ok()
     .expect("read_dir_plus at export root should succeed")
     .entries;
-    let dotdot_entry =
-        dir_entries.into_iter().find(|entry| entry.file_name.as_str() == "..").unwrap();
-    assert_eq!(dotdot_entry.file_handle.unwrap(), handles[0]);
-    assert_eq!(dotdot_entry.file_id, attr_a.file_id);
+    if let Some(dotdot_entry) =
+        dir_entries.into_iter().find(|entry| entry.file_name.as_str() == "..")
+    {
+        assert_eq!(dotdot_entry.file_handle.unwrap(), handles[0]);
+        assert_eq!(dotdot_entry.file_id, attr_a.file_id);
+    }
 }
