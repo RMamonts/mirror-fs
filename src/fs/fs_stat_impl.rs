@@ -30,15 +30,15 @@ impl fs_stat::FsStat for MirrorFS {
                 })
             }
         };
-        let block_size = stat.f_frsize as u64;
+        let block_size = stat.f_frsize;
         Ok(fs_stat::Success {
             root_attr: Self::file_attr(&path),
-            total_bytes: stat.f_blocks as u64 * block_size,
-            free_bytes: stat.f_bfree as u64 * block_size,
-            available_bytes: stat.f_bavail as u64 * block_size,
-            total_files: stat.f_files as u64,
-            free_files: stat.f_ffree as u64,
-            available_files: stat.f_favail as u64,
+            total_bytes: stat.f_blocks.saturating_mul(block_size),
+            free_bytes: stat.f_bfree.saturating_mul(block_size),
+            available_bytes: stat.f_bavail.saturating_mul(block_size),
+            total_files: stat.f_files,
+            free_files: stat.f_ffree,
+            available_files: stat.f_favail,
             invarsec: 0,
         })
     }
