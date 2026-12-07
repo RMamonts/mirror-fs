@@ -207,7 +207,13 @@ impl MirrorFS {
     /// Changes ownership of `path` without following a final symlink
     /// (NFS operations name the object itself, not its target).
     fn lchown(path: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<(), vfs::Error> {
-        std::os::unix::fs::lchown(path, uid, gid).map_err(|error| Self::io_error_to_vfs(&error))
+        std::os::unix::fs::lchown(path, uid, gid).map_err(|error| {
+            if error.raw_os_error() == Some(libc::EPERM) {
+                vfs::Error::Permission
+            } else {
+                Self::io_error_to_vfs(&error)
+            }
+        })
     }
 
     /// Whether the server process can act as the superuser on the backing
