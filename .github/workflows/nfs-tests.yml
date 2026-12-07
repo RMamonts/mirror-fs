@@ -46,6 +46,7 @@ jobs:
     name: POSIX conformance (pjdfstest)
     needs: [build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20 # ~1min for a pass on my machine
     steps:
       - uses: actions/checkout@v7
 
@@ -80,6 +81,7 @@ jobs:
     name: Connectathon (cthon04)
     needs: [build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20 # ~1min for a pass on my machine
     steps:
       - uses: actions/checkout@v7
 
