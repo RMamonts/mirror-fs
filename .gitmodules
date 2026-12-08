@@ -1,4 +1,4 @@
-[submodule "posix-tests/pjdfstest"]
+[submodule "nfs-tests/pjdfstest"]
 	path = nfs-tests/pjdfstest
 	url = https://github.com/pjd/pjdfstest
 	ignore = untracked
