@@ -410,7 +410,7 @@ impl MirrorFS {
         if dir_path == self.exported_root_path().await? {
             Ok(dir_path.to_path_buf())
         } else {
-            Ok(dir_path.parent().map(PathBuf::from).unwrap_or(dir_path.to_path_buf()))
+            dir_path.parent().map(PathBuf::from).ok_or(vfs::Error::BadFileHandle)
         }
     }
 
