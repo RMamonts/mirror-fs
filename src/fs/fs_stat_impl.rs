@@ -5,6 +5,7 @@ use std::path::Path;
 
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::fs_stat;
+use tokio::task::spawn_blocking;
 
 use super::MirrorFS;
 
@@ -21,7 +22,7 @@ impl fs_stat::FsStat for MirrorFS {
 
         // Report real stats of export's underlying FS.
         // Some tests rely on `df`, and it hides zero sized FSs in output
-        let stat = match statvfs(&path) {
+        let stat = match statvfs(&path).await {
             Ok(stat) => stat,
             Err(error) => {
                 return Err(fs_stat::Fail {
@@ -44,13 +45,18 @@ impl fs_stat::FsStat for MirrorFS {
     }
 }
 
-fn statvfs(path: &Path) -> std::io::Result<libc::statvfs> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `stat` points to writable memory of the right size.
-    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: statvfs returned 0, so it filled `stat`.
-    Ok(unsafe { stat.assume_init() })
+async fn statvfs(path: &Path) -> std::io::Result<libc::statvfs> {
+    let path = path.to_owned();
+    spawn_blocking(move || {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `path` is NUL-terminated and `stat` points to writable memory of the right size.
+        if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: statvfs returned 0, so it filled `stat`.
+        Ok(unsafe { stat.assume_init() })
+    })
+    .await
+    .expect("Blocking task panicked")
 }
