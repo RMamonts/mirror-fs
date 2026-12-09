@@ -18,6 +18,7 @@ async fn separate_exports_get_distinct_backends_fs_ids_and_isolated_dotdot() {
     let export_b = tempdir.path().join("b");
     std::fs::create_dir_all(&export_a).unwrap();
     std::fs::create_dir_all(&export_b).unwrap();
+    std::fs::write(export_a.join("file.txt"), b"x").unwrap();
 
     let alloc = AllocatorConfig::default();
     let context = ServerContext::new(
@@ -64,6 +65,26 @@ async fn separate_exports_get_distinct_backends_fs_ids_and_isolated_dotdot() {
     .expect("get_attr on export b should succeed")
     .object;
     assert_ne!(attr_a.fs_id, attr_b.fs_id);
+
+    let file_a = lookup::Lookup::lookup(
+        fs_a.as_ref(),
+        lookup::Args {
+            parent: handles[0].clone(),
+            name: file::Name::new("file.txt".to_owned()).unwrap(),
+        },
+        &cred,
+    )
+    .await
+    .ok()
+    .expect("lookup file.txt on export a should succeed")
+    .file;
+    let attr_file_a =
+        get_attr::GetAttr::get_attr(fs_a.as_ref(), get_attr::Args { file: file_a }, &cred)
+            .await
+            .ok()
+            .expect("get_attr file.txt on export a should succeed")
+            .object;
+    assert_eq!(attr_a.fs_id, attr_file_a.fs_id);
 
     // Lookup and readdirplus of `..` at each export root must stay on that export root,
     // rather than escaping into the shared parent `tempdir`.
