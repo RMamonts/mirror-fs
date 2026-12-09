@@ -246,11 +246,18 @@ impl MirrorFS {
     }
 
     /// Opens the regular file at `path` with `options`, without following a
-    /// final symlink or blocking on a FIFO.
+    /// final symlink, blocking on a FIFO, or opening a device.
     fn open_regular(
         path: &Path,
         options: &mut std::fs::OpenOptions,
     ) -> Result<std::fs::File, vfs::Error> {
+        let meta = Self::metadata(path)?;
+        if meta.file_type().is_dir() {
+            return Err(vfs::Error::IsDir);
+        }
+        if !meta.file_type().is_file() {
+            return Err(vfs::Error::InvalidArgument);
+        }
         let file = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(
             |error| match error.raw_os_error() {
                 // With O_NOFOLLOW, ELOOP means the object is a symlink.
