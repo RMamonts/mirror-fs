@@ -238,7 +238,7 @@ impl MirrorFS {
         // may also report EOPNOTSUPP for other files when it has to emulate the
         // flag without /proc, so only ignore it for an actual symlink.
         if error.raw_os_error() == Some(libc::EOPNOTSUPP)
-            && Self::metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            && Self::metadata(path).ok().is_some_and(|meta| meta.file_type().is_symlink())
         {
             return Ok(());
         }
