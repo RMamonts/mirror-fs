@@ -194,9 +194,9 @@ async fn mk_node_creates_fifo_and_socket_and_restricts_devices() {
     let ctx = TestContext::new();
     let root = ctx.root_handle().await;
 
-    for (what, name) in [
-        (mk_node::What::Fifo(sized_attr(Some(0o640), None)), "node-fifo"),
-        (mk_node::What::Socket(sized_attr(Some(0o640), None)), "node-socket"),
+    for (what, name, expected_type) in [
+        (mk_node::What::Fifo(sized_attr(Some(0o640), None)), "node-fifo", file::Type::Fifo),
+        (mk_node::What::Socket(sized_attr(Some(0o640), None)), "node-socket", file::Type::Socket),
     ] {
         let success = expect_ok(
             mk_node::MkNode::mk_node(
@@ -207,11 +207,34 @@ async fn mk_node_creates_fifo_and_socket_and_restricts_devices() {
             .await,
             &format!("mk_node {name} should succeed"),
         );
-        assert!(success.file.is_some());
+        let handle = success.file.expect("mk_node should return a file handle");
+        let attr = success.attr.expect("mk_node should return attrs");
         assert_wcc_present(&success.wcc_data);
         let meta = stdfs::symlink_metadata(ctx.root_path().join(name)).unwrap();
-        assert!(meta.file_type().is_fifo() || meta.file_type().is_socket());
+        match expected_type {
+            file::Type::Fifo => {
+                assert!(matches!(attr.file_type, file::Type::Fifo));
+                assert!(meta.file_type().is_fifo());
+            }
+            file::Type::Socket => {
+                assert!(matches!(attr.file_type, file::Type::Socket));
+                assert!(meta.file_type().is_socket());
+            }
+            _ => unreachable!(),
+        }
         assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+
+        // Truncating a FIFO or socket must fail with InvalidArgument without opening it.
+        let fail = expect_err(
+            set_attr::SetAttr::set_attr(
+                &ctx.fs,
+                set_attr::Args { file: handle, new_attr: sized_attr(None, Some(0)), guard: None },
+                &cred(),
+            )
+            .await,
+            &format!("set_attr size on {name} should fail"),
+        );
+        assert_eq!(fail.error, vfs::Error::InvalidArgument);
     }
 
     // Device nodes need privileges, even in a directory the caller may write.
@@ -307,6 +330,8 @@ async fn set_attr_and_create_do_not_follow_symlinks() {
     let root = ctx.root_handle().await;
     let link = ctx.lookup_handle(root.clone(), "link").await;
 
+    let target_before = stdfs::metadata(&target).unwrap();
+
     // Mode changes on a symlink are ignored, as in nfsd.
     expect_ok(
         set_attr::SetAttr::set_attr(
@@ -320,6 +345,24 @@ async fn set_attr_and_create_do_not_follow_symlinks() {
         )
         .await,
         "set_attr mode on a symlink should be ignored",
+    );
+    // Timestamp changes apply to the symlink itself, not its target.
+    expect_ok(
+        set_attr::SetAttr::set_attr(
+            &ctx.fs,
+            set_attr::Args {
+                file: link.clone(),
+                new_attr: set_attr::NewAttr {
+                    atime: set_attr::SetTime::ToClient(file::Time { seconds: 1_000_000, nanos: 0 }),
+                    mtime: set_attr::SetTime::ToClient(file::Time { seconds: 1_000_000, nanos: 0 }),
+                    ..default_new_attr()
+                },
+                guard: None,
+            },
+            &cred(),
+        )
+        .await,
+        "set_attr times on a symlink should succeed without following it",
     );
     let fail = expect_err(
         set_attr::SetAttr::set_attr(
@@ -358,13 +401,13 @@ async fn set_attr_and_create_do_not_follow_symlinks() {
         "unchecked create truncating a symlink should fail",
     );
     assert_eq!(fail.error, vfs::Error::InvalidArgument);
-    assert!(stdfs::symlink_metadata(ctx.root_path().join("link"))
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    let link_meta = stdfs::symlink_metadata(ctx.root_path().join("link")).unwrap();
+    assert!(link_meta.file_type().is_symlink());
+    assert_eq!(link_meta.mtime(), 1_000_000);
 
     let target_meta = stdfs::metadata(&target).unwrap();
     assert_eq!(target_meta.permissions().mode() & 0o7777, 0o600);
+    assert_eq!(target_meta.mtime(), target_before.mtime());
     assert_eq!(stdfs::read(&target).unwrap(), b"secret");
 
     // Nor create the target of a dangling one.
