@@ -428,19 +428,26 @@ impl MirrorFS {
         let needs_atime = !matches!(new_attr.atime, set_attr::SetTime::DontChange);
         let needs_mtime = !matches!(new_attr.mtime, set_attr::SetTime::DontChange);
         if needs_atime || needs_mtime {
-            // By path, without opening the object (see above) or following a symlink.
-            let timespec = |time: set_attr::SetTime| match time {
-                set_attr::SetTime::DontChange => {
-                    libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }
-                }
-                set_attr::SetTime::ToServer => {
-                    libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW }
-                }
-                set_attr::SetTime::ToClient(time) => {
-                    libc::timespec { tv_sec: time.seconds.into(), tv_nsec: time.nanos.into() }
+            let timespec = |time: set_attr::SetTime| -> Result<libc::timespec, vfs::Error> {
+                match time {
+                    set_attr::SetTime::DontChange => {
+                        Ok(libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT })
+                    }
+                    set_attr::SetTime::ToServer => {
+                        Ok(libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW })
+                    }
+                    set_attr::SetTime::ToClient(time) => {
+                        if time.nanos >= 1_000_000_000 {
+                            return Err(vfs::Error::InvalidArgument);
+                        }
+                        Ok(libc::timespec {
+                            tv_sec: time.seconds.into(),
+                            tv_nsec: time.nanos.into(),
+                        })
+                    }
                 }
             };
-            let times = [timespec(new_attr.atime), timespec(new_attr.mtime)];
+            let times = [timespec(new_attr.atime)?, timespec(new_attr.mtime)?];
             let path = Self::c_path(path)?;
             // SAFETY: `path` is NUL-terminated and `times` holds two timespecs.
             let result = unsafe {
