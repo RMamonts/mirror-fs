@@ -1,9 +1,9 @@
-use std::os::unix::fs::MetadataExt;
-
 use tokio::fs::OpenOptions;
 
 use nfs_mamont::auth::Credential;
-use nfs_mamont::vfs::{self, create};
+use nfs_mamont::vfs::{self, create, set_attr};
+
+use crate::auth::Access;
 
 use super::{MirrorFS, DEFAULT_SET_ATTR};
 
@@ -54,7 +54,7 @@ impl create::Create for MirrorFS {
         child_path.push(args.object.name.as_str());
         let existed = std::fs::symlink_metadata(&child_path).is_ok();
 
-        let (mut apply_attr, created) = match args.how {
+        let (apply_attr, created) = match args.how {
             create::How::Unchecked(attr) => {
                 if !existed {
                     if let Err(error) = OpenOptions::new()
@@ -69,8 +69,11 @@ impl create::Create for MirrorFS {
                             wcc_data: Self::wcc_data(&dir_path, before),
                         });
                     }
+                    (attr, true)
+                } else {
+                    // In nfsd, for an existing object, UNCHECKED only honors truncation (`size`),
+                    (set_attr::NewAttr { size: attr.size, ..DEFAULT_SET_ATTR }, false)
                 }
-                (attr, !existed)
             }
             create::How::Guarded(attr) => {
                 if existed {
@@ -114,30 +117,50 @@ impl create::Create for MirrorFS {
             }
         };
 
-        if apply_attr.mode.is_some() {
-            let default_gid = if created {
-                Self::new_object_owner(&self.credentials(cred), &dir_meta).1
-            } else {
-                match Self::metadata(&child_path) {
-                    Ok(meta) => meta.gid(),
-                    Err(error) => {
-                        return Err(create::Fail {
-                            error,
-                            wcc_data: Self::wcc_data(&dir_path, before),
-                        });
-                    }
-                }
-            };
-            self.strip_sgid_for_non_dir(cred, default_gid, &mut apply_attr);
-        }
-
         if created {
+            let mut apply_attr = apply_attr;
+            if apply_attr.mode.is_some() {
+                let default_gid = Self::new_object_owner(&self.credentials(cred), &dir_meta).1;
+                self.strip_sgid_for_non_dir(cred, default_gid, &mut apply_attr);
+            }
             if let Err(error) = self.chown_to_caller(&dir_path, &child_path, cred) {
                 return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
             }
-        }
-        if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
-            return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
+                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            }
+        } else if apply_attr.size.is_some() {
+            let meta = match Self::metadata(&child_path) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    return Err(create::Fail {
+                        error,
+                        wcc_data: Self::wcc_data(&dir_path, before),
+                    });
+                }
+            };
+            if meta.file_type().is_dir() {
+                return Err(create::Fail {
+                    error: vfs::Error::IsDir,
+                    wcc_data: Self::wcc_data(&dir_path, before),
+                });
+            }
+            if !meta.file_type().is_file() {
+                return Err(create::Fail {
+                    error: vfs::Error::InvalidArgument,
+                    wcc_data: Self::wcc_data(&dir_path, before),
+                });
+            }
+            if let Err(error) = self.check_access(cred, &meta, Access::Modify) {
+                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            }
+            let current_attr = Self::attr_from_metadata(&meta);
+            if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
+                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            }
+            if let Err(error) = self.kill_suid(&child_path, &current_attr, cred) {
+                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            }
         }
 
         let attr = match Self::metadata(&child_path) {
