@@ -285,7 +285,6 @@ impl MirrorFS {
             Some(libc::EACCES) => return vfs::Error::Access,
             Some(libc::EOPNOTSUPP) => return vfs::Error::NotSupported,
             Some(libc::ENAMETOOLONG) => return vfs::Error::NameTooLong,
-            Some(libc::ELOOP) => return vfs::Error::IO,
             Some(libc::EXDEV) => return vfs::Error::XDev,
             Some(libc::ENOSPC) => return vfs::Error::NoSpace,
             Some(libc::EDQUOT) => return vfs::Error::QuotaExceeded,
