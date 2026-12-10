@@ -1,4 +1,4 @@
-use std::os::linux::fs::MetadataExt;
+use std::os::unix::fs::MetadataExt;
 
 use tokio::fs;
 
@@ -52,7 +52,7 @@ impl mk_dir::MkDir for MirrorFS {
         // set-group-ID bit; keep it when applying the requested mode, which would otherwise clear it.
         let mut new_attr = args.attr;
         if let (Some(mode), Ok(parent)) = (new_attr.mode, Self::metadata(&dir_path)) {
-            if parent.st_mode() & 0o2000 != 0 {
+            if parent.mode() & 0o2000 != 0 {
                 new_attr.mode = Some(mode | 0o2000);
             }
         }
