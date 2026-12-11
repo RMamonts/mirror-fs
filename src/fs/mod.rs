@@ -216,6 +216,22 @@ impl MirrorFS {
             Some(libc::ENOTEMPTY) => return vfs::Error::NotEmpty,
             Some(libc::EISDIR) => return vfs::Error::IsDir,
             Some(libc::ENOTDIR) => return vfs::Error::NotDir,
+            // `std::io::ErrorKind` collapses EPERM and EACCES into
+            // `PermissionDenied`; NFS distinguishes NFS3ERR_PERM (not owner)
+            // from NFS3ERR_ACCES (permission bits), so recover the distinction.
+            Some(libc::EPERM) => return vfs::Error::Permission,
+            Some(libc::EACCES) => return vfs::Error::Access,
+            Some(libc::EOPNOTSUPP) => return vfs::Error::NotSupported,
+            Some(libc::ENAMETOOLONG) => return vfs::Error::NameTooLong,
+            Some(libc::ELOOP) => return vfs::Error::IO,
+            Some(libc::EXDEV) => return vfs::Error::XDev,
+            Some(libc::ENOSPC) => return vfs::Error::NoSpace,
+            Some(libc::EDQUOT) => return vfs::Error::QuotaExceeded,
+            Some(libc::EFBIG) => return vfs::Error::FileTooLarge,
+            Some(libc::EROFS) => return vfs::Error::ReadOnlyFs,
+            Some(libc::EMLINK) => return vfs::Error::TooManyLinks,
+            Some(libc::ENXIO) => return vfs::Error::NXIO,
+            Some(libc::ENODEV) => return vfs::Error::NoDev,
             _ => {}
         }
 
@@ -389,11 +405,29 @@ impl MirrorFS {
         Ok(())
     }
 
-    fn list_directory_entries(
+    /// The path `..` of `dir_path` names: its parent, except at the export root,
+    /// which is its own parent so that clients can't walk out of the export.
+    async fn dot_dot_path(&self, dir_path: &Path) -> Result<PathBuf, vfs::Error> {
+        if dir_path == self.exported_root_path().await? {
+            Ok(dir_path.to_path_buf())
+        } else {
+            dir_path.parent().map(PathBuf::from).ok_or(vfs::Error::BadFileHandle)
+        }
+    }
+
+    /// Lists `dir_path` for READDIR(PLUS): `.` and `..` first (`std::fs::read_dir`
+    /// never returns them), then the other entries sorted by name.
+    async fn list_directory_entries(
         &self,
         dir_path: &Path,
     ) -> Result<Vec<(file::Name, PathBuf, Metadata)>, vfs::Error> {
         let mut entries = Vec::new();
+        let dot_dot = self.dot_dot_path(dir_path).await?;
+        for (name, path) in [(".", dir_path.to_path_buf()), ("..", dot_dot)] {
+            let name = file::Name::new(name.to_owned()).map_err(|_| vfs::Error::InvalidArgument)?;
+            let metadata = Self::metadata(&path)?;
+            entries.push((name, path, metadata));
+        }
         let listing = std::fs::read_dir(dir_path).map_err(|error| Self::io_error_to_vfs(&error))?;
 
         for item in listing {
@@ -406,7 +440,7 @@ impl MirrorFS {
             entries.push((name, path, metadata));
         }
 
-        entries.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+        entries[2..].sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
         Ok(entries)
     }
 
