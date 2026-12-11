@@ -1,6 +1,8 @@
+use std::ffi::CString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -209,6 +211,66 @@ impl MirrorFS {
         }
     }
 
+    fn c_path(path: &Path) -> Result<CString, vfs::Error> {
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| vfs::Error::InvalidArgument)
+    }
+
+    /// Changes the mode of `path` without following a final symlink: a client
+    /// owning a symlink to a file outside the export must not be able to chmod
+    /// that file through it. A symlink's own mode takes no part in permission
+    /// checks, so changing it is silently ignored, as in nfsd or nfs-ganesha.
+    fn chmod(path: &Path, mode: u32) -> Result<(), vfs::Error> {
+        let c_path = Self::c_path(path)?;
+        // SAFETY: `c_path` is a valid NUL-terminated path.
+        let result = unsafe {
+            libc::fchmodat(
+                libc::AT_FDCWD,
+                c_path.as_ptr(),
+                mode & 0o7777,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // Linux can't change a symlink's mode and fails with EOPNOTSUPP. glibc
+        // may also report EOPNOTSUPP for other files when it has to emulate the
+        // flag without /proc, so only ignore it for an actual symlink.
+        if error.raw_os_error() == Some(libc::EOPNOTSUPP)
+            && Self::metadata(path).ok().is_some_and(|meta| meta.file_type().is_symlink())
+        {
+            return Ok(());
+        }
+        Err(Self::io_error_to_vfs(&error))
+    }
+
+    /// Opens the regular file at `path` with `options`, without following a
+    /// final symlink, blocking on a FIFO, or opening a device.
+    fn open_regular(
+        path: &Path,
+        options: &mut std::fs::OpenOptions,
+    ) -> Result<std::fs::File, vfs::Error> {
+        let meta = Self::metadata(path)?;
+        if meta.file_type().is_dir() {
+            return Err(vfs::Error::IsDir);
+        }
+        if !meta.file_type().is_file() {
+            return Err(vfs::Error::InvalidArgument);
+        }
+        let file = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(
+            |error| match error.raw_os_error() {
+                // With O_NOFOLLOW, ELOOP means the object is a symlink.
+                Some(libc::ELOOP) => vfs::Error::InvalidArgument,
+                _ => Self::io_error_to_vfs(&error),
+            },
+        )?;
+        if !file.metadata().map_err(|error| Self::io_error_to_vfs(&error))?.is_file() {
+            return Err(vfs::Error::InvalidArgument);
+        }
+        Ok(file)
+    }
+
     fn io_error_to_vfs(error: &std::io::Error) -> vfs::Error {
         // `ErrorKind::{DirectoryNotEmpty, IsADirectory, NotADirectory}` are only available
         // since Rust 1.83, so the corresponding errnos are matched directly instead.
@@ -223,7 +285,6 @@ impl MirrorFS {
             Some(libc::EACCES) => return vfs::Error::Access,
             Some(libc::EOPNOTSUPP) => return vfs::Error::NotSupported,
             Some(libc::ENAMETOOLONG) => return vfs::Error::NameTooLong,
-            Some(libc::ELOOP) => return vfs::Error::IO,
             Some(libc::EXDEV) => return vfs::Error::XDev,
             Some(libc::ENOSPC) => return vfs::Error::NoSpace,
             Some(libc::EDQUOT) => return vfs::Error::QuotaExceeded,
@@ -250,10 +311,6 @@ impl MirrorFS {
             seconds: seconds.max(0).min(u32::MAX as i64) as u32,
             nanos: nanos.max(0).min(u32::MAX as i64) as u32,
         }
-    }
-
-    fn system_time_from_file_time(time: file::Time) -> SystemTime {
-        UNIX_EPOCH + Duration::new(u64::from(time.seconds), time.nanos)
     }
 
     fn same_time(left: file::Time, right: file::Time) -> bool {
@@ -288,7 +345,10 @@ impl MirrorFS {
             gid: meta.gid(),
             size: meta.size(),
             used: meta.blocks().saturating_mul(512),
-            device: file::Device { major: 0, minor: 0 },
+            device: file::Device {
+                major: libc::major(meta.rdev()),
+                minor: libc::minor(meta.rdev()),
+            },
             fs_id: meta.dev(),
             file_id: meta.ino(),
             atime: Self::time_from_unix(meta.atime(), meta.atime_nsec()),
@@ -342,7 +402,7 @@ impl MirrorFS {
         let nsec = u32::from_be_bytes(verifier[4..8].try_into().unwrap());
         let time = UNIX_EPOCH + Duration::new(u64::from(sec), nsec);
         let times = std::fs::FileTimes::new().set_modified(time);
-        if let Ok(file) = std::fs::File::open(path) {
+        if let Ok(file) = Self::open_regular(path, std::fs::OpenOptions::new().read(true)) {
             let _ = file.set_times(times);
         }
     }
@@ -363,43 +423,50 @@ impl MirrorFS {
         }
 
         if let Some(mode) = new_attr.mode {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-                .map_err(|error| Self::io_error_to_vfs(&error))?;
+            Self::chmod(path, mode)?;
         }
 
         if let Some(size) = new_attr.size {
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .open(path)
-                .map_err(|error| Self::io_error_to_vfs(&error))?;
+            let file = Self::open_regular(path, std::fs::OpenOptions::new().write(true))?;
             file.set_len(size).map_err(|error| Self::io_error_to_vfs(&error))?;
         }
 
         let needs_atime = !matches!(new_attr.atime, set_attr::SetTime::DontChange);
         let needs_mtime = !matches!(new_attr.mtime, set_attr::SetTime::DontChange);
         if needs_atime || needs_mtime {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .open(path)
-                .map_err(|error| Self::io_error_to_vfs(&error))?;
-            let meta = file.metadata().map_err(|error| Self::io_error_to_vfs(&error))?;
-            let current_attr = Self::attr_from_metadata(&meta);
-            let atime = match new_attr.atime {
-                set_attr::SetTime::DontChange => {
-                    Self::system_time_from_file_time(current_attr.atime)
+            let timespec = |time: set_attr::SetTime| -> Result<libc::timespec, vfs::Error> {
+                match time {
+                    set_attr::SetTime::DontChange => {
+                        Ok(libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT })
+                    }
+                    set_attr::SetTime::ToServer => {
+                        Ok(libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW })
+                    }
+                    set_attr::SetTime::ToClient(time) => {
+                        if time.nanos >= 1_000_000_000 {
+                            return Err(vfs::Error::InvalidArgument);
+                        }
+                        Ok(libc::timespec {
+                            tv_sec: time.seconds.into(),
+                            tv_nsec: time.nanos.into(),
+                        })
+                    }
                 }
-                set_attr::SetTime::ToServer => SystemTime::now(),
-                set_attr::SetTime::ToClient(time) => Self::system_time_from_file_time(time),
             };
-            let mtime = match new_attr.mtime {
-                set_attr::SetTime::DontChange => {
-                    Self::system_time_from_file_time(current_attr.mtime)
-                }
-                set_attr::SetTime::ToServer => SystemTime::now(),
-                set_attr::SetTime::ToClient(time) => Self::system_time_from_file_time(time),
+            let times = [timespec(new_attr.atime)?, timespec(new_attr.mtime)?];
+            let path = Self::c_path(path)?;
+            // SAFETY: `path` is NUL-terminated and `times` holds two timespecs.
+            let result = unsafe {
+                libc::utimensat(
+                    libc::AT_FDCWD,
+                    path.as_ptr(),
+                    times.as_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
             };
-            let times = std::fs::FileTimes::new().set_accessed(atime).set_modified(mtime);
-            file.set_times(times).map_err(|error| Self::io_error_to_vfs(&error))?;
+            if result != 0 {
+                return Err(Self::io_error_to_vfs(&std::io::Error::last_os_error()));
+            }
         }
 
         Ok(())

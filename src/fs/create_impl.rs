@@ -50,18 +50,17 @@ impl create::Create for MirrorFS {
 
         let mut child_path = dir_path.clone();
         child_path.push(args.object.name.as_str());
-        let existed = std::fs::symlink_metadata(&child_path).is_ok();
 
         let apply_attr = match &args.how {
             create::How::Unchecked(attr) => {
-                if !existed {
-                    if let Err(error) = OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(false)
-                        .open(&child_path)
-                        .await
-                    {
+                // Use O_CREAT | O_EXCL (.create_new) rather than O_CREAT (.create)
+                // so an existing object is never opened or followed: it may be a
+                // symlink (including a dangling one or one pointing outside the
+                // export), a FIFO, or a device node.
+                match OpenOptions::new().write(true).create_new(true).open(&child_path).await {
+                    Ok(_) => {}
+                    Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => {
                         return Err(create::Fail {
                             error: Self::io_error_to_vfs(&error),
                             wcc_data: Self::wcc_data(&dir_path, before),
@@ -71,12 +70,6 @@ impl create::Create for MirrorFS {
                 attr
             }
             create::How::Guarded(attr) => {
-                if existed {
-                    return Err(create::Fail {
-                        error: vfs::Error::Exist,
-                        wcc_data: Self::wcc_data(&dir_path, before),
-                    });
-                }
                 if let Err(error) =
                     OpenOptions::new().write(true).create_new(true).open(&child_path).await
                 {

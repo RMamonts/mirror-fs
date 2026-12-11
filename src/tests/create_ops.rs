@@ -1,7 +1,8 @@
 use std::fs as stdfs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
+use nfs_mamont::auth::{AuthSysParams, Credential};
 use nfs_mamont::consts::nfsv3::NFS3_CREATEVERFSIZE;
 use nfs_mamont::vfs;
 use nfs_mamont::vfs::commit;
@@ -18,8 +19,9 @@ use nfs_mamont::vfs::symlink;
 use nfs_mamont::vfs::write;
 
 use super::helpers::{
-    alloc_slice, assert_wcc_present, create_dir, cred, default_new_attr, dir_op, expect_err,
-    expect_ok, file_path, sized_attr, slice_from_bytes, slice_to_vec, write_file, TestContext,
+    alloc_slice, assert_wcc_present, create_dir, create_symlink, cred, default_new_attr, dir_op,
+    expect_err, expect_ok, file_path, sized_attr, slice_from_bytes, slice_to_vec, write_file,
+    TestContext,
 };
 
 #[tokio::test]
@@ -188,29 +190,79 @@ async fn mk_dir_creates_directory_and_applies_mode() {
 }
 
 #[tokio::test]
-async fn mk_node_handles_all_types_as_unsupported() {
+async fn mk_node_creates_fifo_and_socket_and_restricts_devices() {
     let ctx = TestContext::new();
     let root = ctx.root_handle().await;
 
-    for (what, name) in [
-        (mk_node::What::Char(default_new_attr(), file::Device { major: 0, minor: 0 }), "node-char"),
-        (
-            mk_node::What::Block(default_new_attr(), file::Device { major: 0, minor: 0 }),
-            "node-block",
-        ),
-        (mk_node::What::Socket(default_new_attr()), "node-socket"),
-        (mk_node::What::Fifo(default_new_attr()), "node-fifo"),
+    for (what, name, expected_type) in [
+        (mk_node::What::Fifo(sized_attr(Some(0o640), None)), "node-fifo", file::Type::Fifo),
+        (mk_node::What::Socket(sized_attr(Some(0o640), None)), "node-socket", file::Type::Socket),
     ] {
-        let err = expect_err(
+        let success = expect_ok(
             mk_node::MkNode::mk_node(
                 &ctx.fs,
                 mk_node::Args { object: dir_op(root.clone(), name), what },
                 &cred(),
             )
             .await,
-            &format!("mk_node {name} should be unsupported"),
+            &format!("mk_node {name} should succeed"),
         );
-        assert_eq!(err.error, vfs::Error::NotSupported);
+        let handle = success.file.expect("mk_node should return a file handle");
+        let attr = success.attr.expect("mk_node should return attrs");
+        assert_wcc_present(&success.wcc_data);
+        let meta = stdfs::symlink_metadata(ctx.root_path().join(name)).unwrap();
+        match expected_type {
+            file::Type::Fifo => {
+                assert!(matches!(attr.file_type, file::Type::Fifo));
+                assert!(meta.file_type().is_fifo());
+            }
+            file::Type::Socket => {
+                assert!(matches!(attr.file_type, file::Type::Socket));
+                assert!(meta.file_type().is_socket());
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+
+        // Truncating a FIFO or socket must fail with InvalidArgument without opening it.
+        let fail = expect_err(
+            set_attr::SetAttr::set_attr(
+                &ctx.fs,
+                set_attr::Args { file: handle, new_attr: sized_attr(None, Some(0)), guard: None },
+                &cred(),
+            )
+            .await,
+            &format!("set_attr size on {name} should fail"),
+        );
+        assert_eq!(fail.error, vfs::Error::InvalidArgument);
+    }
+
+    // Device nodes need privileges, even in a directory the caller may write.
+    stdfs::set_permissions(ctx.root_path(), stdfs::Permissions::from_mode(0o777)).unwrap();
+    let user = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: 54321,
+        gid: 54321,
+        gids: Vec::new(),
+    });
+    for (what, name) in [
+        (mk_node::What::Char(default_new_attr(), file::Device { major: 1, minor: 3 }), "node-char"),
+        (
+            mk_node::What::Block(default_new_attr(), file::Device { major: 1, minor: 3 }),
+            "node-block",
+        ),
+    ] {
+        let err = expect_err(
+            mk_node::MkNode::mk_node(
+                &ctx.fs,
+                mk_node::Args { object: dir_op(root.clone(), name), what },
+                &user,
+            )
+            .await,
+            &format!("mk_node {name} should need privileges"),
+        );
+        assert_eq!(err.error, vfs::Error::Permission);
     }
 }
 
@@ -263,6 +315,115 @@ async fn set_attr_updates_size_and_honors_guard() {
     );
     assert_eq!(fail.error, vfs::Error::NotSync);
     assert_eq!(stdfs::metadata(ctx.root_path().join("file.txt")).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn set_attr_and_create_do_not_follow_symlinks() {
+    let ctx = TestContext::new();
+    // A file outside the export, reachable through a symlink inside it.
+    let outside = tempfile::tempdir().unwrap();
+    let target = write_file(outside.path(), "secret", b"secret");
+    stdfs::set_permissions(&target, stdfs::Permissions::from_mode(0o600)).unwrap();
+    create_symlink(ctx.root_path(), target.to_str().unwrap(), "link");
+    let dangling = outside.path().join("created");
+    create_symlink(ctx.root_path(), dangling.to_str().unwrap(), "dangling");
+    let root = ctx.root_handle().await;
+    let link = ctx.lookup_handle(root.clone(), "link").await;
+
+    let target_before = stdfs::metadata(&target).unwrap();
+
+    // Mode changes on a symlink are ignored, as in nfsd.
+    expect_ok(
+        set_attr::SetAttr::set_attr(
+            &ctx.fs,
+            set_attr::Args {
+                file: link.clone(),
+                new_attr: sized_attr(Some(0o777), None),
+                guard: None,
+            },
+            &cred(),
+        )
+        .await,
+        "set_attr mode on a symlink should be ignored",
+    );
+    // Timestamp changes apply to the symlink itself, not its target.
+    expect_ok(
+        set_attr::SetAttr::set_attr(
+            &ctx.fs,
+            set_attr::Args {
+                file: link.clone(),
+                new_attr: set_attr::NewAttr {
+                    atime: set_attr::SetTime::ToClient(file::Time { seconds: 1_000_000, nanos: 0 }),
+                    mtime: set_attr::SetTime::ToClient(file::Time { seconds: 1_000_000, nanos: 0 }),
+                    ..default_new_attr()
+                },
+                guard: None,
+            },
+            &cred(),
+        )
+        .await,
+        "set_attr times on a symlink should succeed without following it",
+    );
+    let fail = expect_err(
+        set_attr::SetAttr::set_attr(
+            &ctx.fs,
+            set_attr::Args { file: link, new_attr: sized_attr(None, Some(0)), guard: None },
+            &cred(),
+        )
+        .await,
+        "set_attr size on a symlink should fail",
+    );
+    assert_eq!(fail.error, vfs::Error::InvalidArgument);
+
+    // UNCHECKED create on an existing symlink must not open its target.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root.clone(), "link"),
+                how: create::How::Unchecked(sized_attr(Some(0o666), None)),
+            },
+            &cred(),
+        )
+        .await,
+        "unchecked create on a symlink should leave it alone",
+    );
+    let fail = expect_err(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root.clone(), "link"),
+                how: create::How::Unchecked(sized_attr(None, Some(0))),
+            },
+            &cred(),
+        )
+        .await,
+        "unchecked create truncating a symlink should fail",
+    );
+    assert_eq!(fail.error, vfs::Error::InvalidArgument);
+    let link_meta = stdfs::symlink_metadata(ctx.root_path().join("link")).unwrap();
+    assert!(link_meta.file_type().is_symlink());
+    assert_eq!(link_meta.mtime(), 1_000_000);
+
+    let target_meta = stdfs::metadata(&target).unwrap();
+    assert_eq!(target_meta.permissions().mode() & 0o7777, 0o600);
+    assert_eq!(target_meta.mtime(), target_before.mtime());
+    assert_eq!(stdfs::read(&target).unwrap(), b"secret");
+
+    // Nor create the target of a dangling one.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root, "dangling"),
+                how: create::How::Unchecked(default_new_attr()),
+            },
+            &cred(),
+        )
+        .await,
+        "unchecked create on a dangling symlink should leave it alone",
+    );
+    assert!(!dangling.exists());
 }
 
 #[tokio::test]
