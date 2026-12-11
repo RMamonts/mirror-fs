@@ -96,7 +96,7 @@ impl MirrorFS {
     pub async fn set_backend_id(&self, id: file::BackendId) {
         self.fsmap.write().await.set_backend_id(id);
         let tag = (u64::from(id.slot()) << 56) ^ (u64::from(id.generation()) << 48);
-        self.fs_id_tag.store(tag, Ordering::Release);
+        self.fs_id_tag.store(tag, Ordering::Relaxed);
     }
 
     fn write_verifier(&self) -> write::Verifier {
@@ -286,7 +286,7 @@ impl MirrorFS {
             size: meta.size(),
             used: meta.blocks().saturating_mul(512),
             device: file::Device { major: 0, minor: 0 },
-            fs_id: meta.dev() ^ self.fs_id_tag.load(Ordering::Acquire),
+            fs_id: meta.dev() ^ self.fs_id_tag.load(Ordering::Relaxed),
             file_id: meta.ino(),
             atime: Self::time_from_unix(meta.atime(), meta.atime_nsec()),
             mtime: Self::time_from_unix(meta.mtime(), meta.mtime_nsec()),
