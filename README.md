@@ -142,9 +142,7 @@ client connections concurrently. Only TCP is supported (no UDP).
 ## Contributing
 
 Contributions are welcome! Check the issues in the TODO column on our
-Kanban
-
-TODO: Add Kanban link
+[Kanban](https://github.com/orgs/RMamonts/projects/9)
 
 ## License
 
