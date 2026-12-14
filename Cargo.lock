@@ -175,9 +175,9 @@ checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
 
 [[package]]
 name = "drr-channel"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1822a153ace4e406f3c03604a45413f934ae8804c905430fd3a1b5bb080a79ec"
+checksum = "09f7533bd2bfddd651e9481a62aaff356f40ec6c4a3ba7303e6afaeea2b310c2"
 dependencies = [
  "tokio",
 ]
@@ -353,9 +353,9 @@ dependencies = [
 
 [[package]]
 name = "nfs-mamont"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3dfcae41bc40983b6ab9efa7819c5cf629527b4958d48e4be513602ccbf03ce"
+checksum = "a9563219815c836608406a3c85a46f7d7e692a0827a44bcbca44d41d5df67d0c"
 dependencies = [
  "async-channel",
  "byteorder",
@@ -369,9 +369,9 @@ dependencies = [
 
 [[package]]
 name = "nfs-mamont-util"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c10bd8490298ac13ce5e7fb5043c1f2c75e49154fb8daf7f87287ccc85e57b42"
+checksum = "d63e199ac7cf22f9e0727cab6d75bee3e4ea2c720773ea1dd4e8e3fffa19ea55"
 dependencies = [
  "crossbeam-queue",
  "nfs-mamont",
