@@ -19,7 +19,7 @@ env:
 jobs:
   build:
     name: Build server
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -45,8 +45,8 @@ jobs:
   pjdfstest:
     name: POSIX conformance (pjdfstest)
     needs: [build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20 # ~1min for a pass on my machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 20 # ~3min for a pass on my machine
     steps:
       - uses: actions/checkout@v7
 
@@ -80,7 +80,7 @@ jobs:
   cthon:
     name: Connectathon (cthon04)
     needs: [build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20 # ~1min for a pass on my machine
     steps:
       - uses: actions/checkout@v7
@@ -118,7 +118,7 @@ jobs:
   xfstests:
     name: xfstests
     needs: [build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60 # ~13min for a pass on my machine
     steps:
       - uses: actions/checkout@v7
