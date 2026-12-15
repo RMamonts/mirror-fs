@@ -18,6 +18,8 @@ use nfs_mamont::vfs::set_attr;
 use nfs_mamont::vfs::symlink;
 use nfs_mamont::vfs::write;
 
+use crate::fs::{MODE_FULL_MASK, MODE_RWX_MASK};
+
 use super::helpers::{
     alloc_slice, assert_wcc_present, create_dir, create_symlink, cred, default_new_attr, dir_op,
     expect_err, expect_ok, file_path, sized_attr, slice_from_bytes, slice_to_vec, write_file,
@@ -46,7 +48,7 @@ async fn create_supports_unchecked_guarded_and_exclusive() {
     assert_wcc_present(&unchecked.wcc_data);
     let alpha_meta = stdfs::metadata(ctx.root_path().join("alpha.txt")).unwrap();
     assert_eq!(alpha_meta.len(), 5);
-    assert_eq!(alpha_meta.permissions().mode() & 0o777, 0o640);
+    assert_eq!(alpha_meta.permissions().mode() & MODE_RWX_MASK, 0o640);
 
     let unchecked_existing = expect_ok(
         create::Create::create(
@@ -63,7 +65,7 @@ async fn create_supports_unchecked_guarded_and_exclusive() {
     assert!(unchecked_existing.file.is_some());
     let alpha_meta = stdfs::metadata(ctx.root_path().join("alpha.txt")).unwrap();
     assert_eq!(alpha_meta.len(), 2);
-    assert_eq!(alpha_meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(alpha_meta.permissions().mode() & MODE_RWX_MASK, 0o600);
 
     let guarded_fail = expect_err(
         create::Create::create(
@@ -186,7 +188,7 @@ async fn mk_dir_creates_directory_and_applies_mode() {
     assert_wcc_present(&success.wcc_data);
     let meta = stdfs::metadata(ctx.root_path().join("child")).unwrap();
     assert!(meta.is_dir());
-    assert_eq!(meta.permissions().mode() & 0o777, 0o750);
+    assert_eq!(meta.permissions().mode() & MODE_RWX_MASK, 0o750);
 }
 
 #[tokio::test]
@@ -222,7 +224,7 @@ async fn mk_node_creates_fifo_and_socket_and_restricts_devices() {
             }
             _ => unreachable!(),
         }
-        assert_eq!(meta.permissions().mode() & 0o777, 0o640);
+        assert_eq!(meta.permissions().mode() & MODE_RWX_MASK, 0o640);
 
         // Truncating a FIFO or socket must fail with InvalidArgument without opening it.
         let fail = expect_err(
@@ -238,7 +240,7 @@ async fn mk_node_creates_fifo_and_socket_and_restricts_devices() {
     }
 
     // Device nodes need privileges, even in a directory the caller may write.
-    stdfs::set_permissions(ctx.root_path(), stdfs::Permissions::from_mode(0o777)).unwrap();
+    stdfs::set_permissions(ctx.root_path(), stdfs::Permissions::from_mode(MODE_RWX_MASK)).unwrap();
     let user = Credential::Sys(AuthSysParams {
         stamp: 0,
         machine_name: "mirror-fs-tests".to_owned(),
@@ -294,7 +296,7 @@ async fn set_attr_updates_size_and_honors_guard() {
     assert_wcc_present(&success.wcc_data);
     let meta = stdfs::metadata(ctx.root_path().join("file.txt")).unwrap();
     assert_eq!(meta.len(), 2);
-    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(meta.permissions().mode() & MODE_RWX_MASK, 0o600);
 
     let wrong_guard = file::Time {
         seconds: current.object.ctime.seconds.saturating_add(1),
@@ -338,7 +340,7 @@ async fn set_attr_and_create_do_not_follow_symlinks() {
             &ctx.fs,
             set_attr::Args {
                 file: link.clone(),
-                new_attr: sized_attr(Some(0o777), None),
+                new_attr: sized_attr(Some(MODE_RWX_MASK), None),
                 guard: None,
             },
             &cred(),
@@ -406,7 +408,7 @@ async fn set_attr_and_create_do_not_follow_symlinks() {
     assert_eq!(link_meta.mtime(), 1_000_000);
 
     let target_meta = stdfs::metadata(&target).unwrap();
-    assert_eq!(target_meta.permissions().mode() & 0o7777, 0o600);
+    assert_eq!(target_meta.permissions().mode() & MODE_FULL_MASK, 0o600);
     assert_eq!(target_meta.mtime(), target_before.mtime());
     assert_eq!(stdfs::read(&target).unwrap(), b"secret");
 

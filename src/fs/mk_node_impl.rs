@@ -1,6 +1,8 @@
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, mk_node};
 
+use crate::fs::MODE_FULL_MASK;
+
 use super::MirrorFS;
 
 impl mk_node::MkNode for MirrorFS {
@@ -58,7 +60,7 @@ impl mk_node::MkNode for MirrorFS {
             }
         };
         let dev = device.map_or(0, |device| libc::makedev(device.major, device.minor));
-        let mode = kind | (attr.mode.unwrap_or(0o644) & 0o7777);
+        let mode = kind | (attr.mode.unwrap_or(0o644) & MODE_FULL_MASK);
         // SAFETY: `c_path` is a valid NUL-terminated path.
         if unsafe { libc::mknod(c_path.as_ptr(), mode, dev) } != 0 {
             return Err(mk_node::Fail {
