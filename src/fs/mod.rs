@@ -54,11 +54,11 @@ const DEFAULT_SET_ATTR: set_attr::NewAttr = set_attr::NewAttr {
 };
 const MAX_NANOS_IN_SEC: u32 = 999_999_999;
 /// Read/write/execute bits for owner, group, and other
-pub(crate) const MODE_RWX_MASK: u32 = (libc::S_IRWXU | libc::S_IRWXG | libc::S_IRWXO) as u32;
+pub(crate) const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IRWXO;
 
 /// [`MODE_RWX_MASK`] plus setuid, setgid, and sticky bits
 pub(crate) const MODE_FULL_MASK: u32 =
-    MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX) as u32;
+    MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
 
 /// A file system implementation that mirrors a local directory.
 #[derive(Debug)]
