@@ -56,7 +56,7 @@ jobs:
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y nfs-common autoconf automake
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: mirror-fs
           path: bin
@@ -94,7 +94,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nfs-common libtirpc-dev pkg-config groff-base time
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: mirror-fs
           path: bin
@@ -166,7 +166,7 @@ jobs:
             sudo useradd -m -U "$u";
           done;
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: mirror-fs
           path: bin
