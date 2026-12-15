@@ -144,7 +144,7 @@ jobs:
       # Saved right after the build, so a failing test run still caches it.
       - name: Restore xfstests build
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: nfs-tests/xfstests
           key: xfstests-${{ env.ImageOS }}-${{ env.ImageVersion }}-${{ steps.suite.outputs.sha }}
@@ -155,7 +155,7 @@ jobs:
 
       - name: Save xfstests build
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: nfs-tests/xfstests
           key: ${{ steps.cache.outputs.cache-primary-key }}
