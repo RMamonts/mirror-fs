@@ -46,7 +46,7 @@ jobs:
     name: POSIX conformance (pjdfstest)
     needs: [build]
     runs-on: ubuntu-26.04
-    timeout-minutes: 20 # ~3min for a pass on my machine
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -81,7 +81,7 @@ jobs:
     name: Connectathon (cthon04)
     needs: [build]
     runs-on: ubuntu-26.04
-    timeout-minutes: 20 # ~1min for a pass on my machine
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -119,7 +119,7 @@ jobs:
     name: xfstests
     needs: [build]
     runs-on: ubuntu-26.04
-    timeout-minutes: 60 # ~13min for a pass on my machine
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
