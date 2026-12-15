@@ -52,6 +52,7 @@ const DEFAULT_SET_ATTR: set_attr::NewAttr = set_attr::NewAttr {
     atime: set_attr::SetTime::DontChange,
     mtime: set_attr::SetTime::DontChange,
 };
+const MAX_NANOS_IN_SEC: u32 = 999_999_999;
 
 /// A file system implementation that mirrors a local directory.
 #[derive(Debug)]
@@ -443,7 +444,7 @@ impl MirrorFS {
                         Ok(libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_NOW })
                     }
                     set_attr::SetTime::ToClient(time) => {
-                        if time.nanos >= 1_000_000_000 {
+                        if time.nanos > MAX_NANOS_IN_SEC {
                             return Err(vfs::Error::InvalidArgument);
                         }
                         Ok(libc::timespec {
