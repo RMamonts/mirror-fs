@@ -1,5 +1,5 @@
 use std::io::{IoSlice, SeekFrom};
-use tokio::fs::OpenOptions;
+use tokio::fs::File;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use nfs_mamont::auth::Credential;
@@ -38,13 +38,10 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
             }
         }
 
-        let mut file = match OpenOptions::new().write(true).truncate(false).open(&path).await {
-            Ok(file) => file,
+        let mut file = match Self::open_regular(&path, std::fs::OpenOptions::new().write(true)) {
+            Ok(file) => File::from_std(file),
             Err(error) => {
-                return Err(write::Fail {
-                    error: Self::io_error_to_vfs(&error),
-                    wcc_data: Self::wcc_data(&path, before),
-                });
+                return Err(write::Fail { error, wcc_data: Self::wcc_data(&path, before) });
             }
         };
 

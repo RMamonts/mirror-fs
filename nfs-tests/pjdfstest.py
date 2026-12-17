@@ -24,10 +24,10 @@ def load_known(path):
     known = {}
     if path.exists():
         for line in path.read_text().splitlines():
-            line = line.split("#", 1)[0].split()
-            if line:
-                name, case = line
-                known.setdefault(name, set()).add(case)
+            parts = line.split("#", 1)[0].split()
+            if parts:
+                name, case = parts
+                known.setdefault(name, {})[case] = line.rstrip()
     return known
 
 
@@ -76,9 +76,9 @@ def write_known(path, known):
     for name in sorted(known):
         cases = known[name]
         if "*" in cases:
-            lines.append(f"{name} *")
+            lines.append(cases["*"])
         else:
-            lines += [f"{name} {c}" for c in sorted(cases, key=int)]
+            lines += [cases[c] for c in sorted(cases, key=int)]
     path.write_text("\n".join(lines) + "\n")
     if "SUDO_UID" in os.environ:  # keep the file editable by the invoking user
         os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
@@ -118,12 +118,14 @@ def main():
             name = str(test.relative_to(TESTS))
             failed = run_file(test, args.mount, log)
             total_failed += len(failed)
-            expected = known.get(name, set())
+            expected = known.get(name, {})
             print(f"{name}: {len(failed)} failed", flush=True)
 
             if args.update:
                 if failed:
-                    known[name] = {str(c) for c in failed}
+                    known[name] = {
+                        str(c): expected.get(str(c), f"{name} {c}") for c in failed
+                    }
                 else:
                     known.pop(name, None)
                 continue
