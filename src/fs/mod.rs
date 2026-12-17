@@ -60,6 +60,35 @@ pub(crate) const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IR
 pub(crate) const MODE_FULL_MASK: u32 =
     MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
 
+/// A validated directory handle resolved to its host path and pre-operation metadata.
+pub(super) struct DirContext {
+    pub(super) path: PathBuf,
+    pub(super) meta: Metadata,
+    pub(super) attr: file::Attr,
+    pub(super) before: Option<file::WccAttr>,
+}
+
+pub(super) struct DirError {
+    pub(super) error: vfs::Error,
+    pub(super) wcc: vfs::WccData,
+}
+
+impl DirContext {
+    pub(super) fn child_path(&self, name: &file::Name) -> PathBuf {
+        let mut child = self.path.clone();
+        child.push(name.as_str());
+        child
+    }
+
+    pub(super) fn unchanged_wcc(&self) -> vfs::WccData {
+        vfs::WccData { before: self.before, after: Some(self.attr.clone()) }
+    }
+
+    pub(super) fn wcc_data(&self) -> vfs::WccData {
+        MirrorFS::wcc_data(&self.path, self.before)
+    }
+}
+
 /// A file system implementation that mirrors a local directory.
 #[derive(Debug)]
 pub struct MirrorFS {
@@ -158,15 +187,6 @@ impl MirrorFS {
         self.require_access(cred, handle, auth::Access::Read).await
     }
 
-    /// Requires [`auth::Access::Search`]: search a directory for a name.
-    async fn require_search(
-        &self,
-        cred: &Credential,
-        handle: &file::Handle,
-    ) -> Result<(), vfs::Error> {
-        self.require_access(cred, handle, auth::Access::Search).await
-    }
-
     /// Requires [`auth::Access::Modify`]: modify a file's contents or attributes.
     async fn require_write(
         &self,
@@ -176,13 +196,33 @@ impl MirrorFS {
         self.require_access(cred, handle, auth::Access::Modify).await
     }
 
-    /// Requires [`auth::Access::ModifyDir`]: create, remove or rename an entry.
-    async fn require_dir_modify(
+    /// Resolves `handle`, checks if it is a directory and that `cred` holds `access` on it.
+    async fn resolve_dir_for(
         &self,
         cred: &Credential,
         handle: &file::Handle,
-    ) -> Result<(), vfs::Error> {
-        self.require_access(cred, handle, auth::Access::ModifyDir).await
+        access: auth::Access,
+    ) -> Result<DirContext, DirError> {
+        let path = self
+            .path_for_handle(handle)
+            .await
+            .map_err(|error| DirError { error, wcc: vfs::WccData { before: None, after: None } })?;
+        let meta = Self::metadata(&path)
+            .map_err(|error| DirError { error, wcc: vfs::WccData { before: None, after: None } })?;
+        let before = Some(Self::wcc_attr_from_metadata(&meta));
+
+        let attr = Self::attr_from_metadata(&meta);
+        if let Err(error) = Self::validate_directory(&attr) {
+            return Err(DirError { error, wcc: vfs::WccData { before, after: Some(attr) } });
+        }
+
+        if !self.authorizer.allows(&self.credentials(cred), &attr, access) {
+            return Err(DirError {
+                error: vfs::Error::Access,
+                wcc: vfs::WccData { before, after: Some(attr) },
+            });
+        }
+        Ok(DirContext { path, meta, attr, before })
     }
 
     /// Requires the caller to pass the sticky-bit check on `parent` against a
@@ -516,17 +556,6 @@ impl MirrorFS {
 
         entries[2..].sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
         Ok(entries)
-    }
-
-    async fn child_path(
-        &self,
-        dir: &file::Handle,
-        name: &file::Name,
-    ) -> Result<PathBuf, vfs::Error> {
-        let dir_path = self.path_for_handle(dir).await?;
-        let mut child = dir_path;
-        child.push(name.as_str());
-        Ok(child)
     }
 
     async fn exported_root_path(&self) -> Result<PathBuf, vfs::Error> {

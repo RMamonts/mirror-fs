@@ -5,6 +5,8 @@ use nfs_mamont::vfs::{self, rename};
 
 use std::os::unix::fs::MetadataExt;
 
+use crate::auth;
+
 use super::MirrorFS;
 
 impl rename::Rename for MirrorFS {
@@ -22,57 +24,30 @@ impl rename::Rename for MirrorFS {
                 to_dir_wcc: vfs::WccData { before: None, after: None },
             });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.from.dir).await {
-            return Err(rename::Fail {
-                error,
-                from_dir_wcc: vfs::WccData { before: None, after: None },
+        let from_dir = self
+            .resolve_dir_for(cred, &args.from.dir, auth::Access::ModifyDir)
+            .await
+            .map_err(|err| rename::Fail {
+                error: err.error,
+                from_dir_wcc: err.wcc,
                 to_dir_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
-        if let Err(error) = self.require_dir_modify(cred, &args.to.dir).await {
-            return Err(rename::Fail {
-                error,
-                from_dir_wcc: vfs::WccData { before: None, after: None },
-                to_dir_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
+            })?;
+        let to_dir = self
+            .resolve_dir_for(cred, &args.to.dir, auth::Access::ModifyDir)
+            .await
+            .map_err(|err| rename::Fail {
+                error: err.error,
+                from_dir_wcc: from_dir.unchanged_wcc(),
+                to_dir_wcc: err.wcc,
+            })?;
 
-        let from_dir_path = match self.path_for_handle(&args.from.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(rename::Fail {
-                    error,
-                    from_dir_wcc: vfs::WccData { before: None, after: None },
-                    to_dir_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let to_dir_path = match self.path_for_handle(&args.to.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(rename::Fail {
-                    error,
-                    from_dir_wcc: vfs::WccData { before: None, after: None },
-                    to_dir_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let from_before_meta = std::fs::symlink_metadata(&from_dir_path).ok();
-        let to_before_meta = std::fs::symlink_metadata(&to_dir_path).ok();
-        let from_before = from_before_meta.as_ref().map(Self::wcc_attr_from_metadata);
-        let to_before = to_before_meta.as_ref().map(Self::wcc_attr_from_metadata);
-        let from_before_after = from_before_meta.as_ref().map(Self::attr_from_metadata);
-        let to_before_after = to_before_meta.as_ref().map(Self::attr_from_metadata);
-
-        let mut from_path = from_dir_path.clone();
-        from_path.push(args.from.name.as_str());
-        let mut to_path = to_dir_path.clone();
-        to_path.push(args.to.name.as_str());
+        let from_path = from_dir.child_path(&args.from.name);
+        let to_path = to_dir.child_path(&args.to.name);
 
         if from_path == to_path {
             return Ok(rename::Success {
-                from_dir_wcc: vfs::WccData { before: from_before, after: from_before_after },
-                to_dir_wcc: vfs::WccData { before: to_before, after: to_before_after },
+                from_dir_wcc: from_dir.unchanged_wcc(),
+                to_dir_wcc: to_dir.unchanged_wcc(),
             });
         }
 
@@ -81,57 +56,34 @@ impl rename::Rename for MirrorFS {
             Err(error) => {
                 return Err(rename::Fail {
                     error,
-                    from_dir_wcc: vfs::WccData { before: from_before, after: from_before_after },
-                    to_dir_wcc: vfs::WccData { before: to_before, after: to_before_after },
+                    from_dir_wcc: from_dir.unchanged_wcc(),
+                    to_dir_wcc: to_dir.unchanged_wcc(),
                 });
             }
         };
 
-        let from_dir_meta = match Self::metadata(&from_dir_path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                return Err(rename::Fail {
-                    error,
-                    from_dir_wcc: Self::wcc_data(&from_dir_path, from_before),
-                    to_dir_wcc: Self::wcc_data(&to_dir_path, to_before),
-                });
-            }
-        };
-        if let Err(error) = self.check_sticky(cred, &from_dir_meta, from_meta.uid()).await {
+        if let Err(error) = self.check_sticky(cred, &from_dir.meta, from_meta.uid()).await {
             return Err(rename::Fail {
                 error,
-                from_dir_wcc: Self::wcc_data(&from_dir_path, from_before),
-                to_dir_wcc: Self::wcc_data(&to_dir_path, to_before),
+                from_dir_wcc: from_dir.wcc_data(),
+                to_dir_wcc: to_dir.wcc_data(),
             });
         }
 
         if let Ok(target_meta) = Self::metadata(&to_path) {
-            let to_dir_meta = match Self::metadata(&to_dir_path) {
-                Ok(meta) => meta,
-                Err(error) => {
-                    return Err(rename::Fail {
-                        error,
-                        from_dir_wcc: vfs::WccData {
-                            before: from_before,
-                            after: from_before_after,
-                        },
-                        to_dir_wcc: vfs::WccData { before: to_before, after: to_before_after },
-                    });
-                }
-            };
-            if let Err(error) = self.check_sticky(cred, &to_dir_meta, target_meta.uid()).await {
+            if let Err(error) = self.check_sticky(cred, &to_dir.meta, target_meta.uid()).await {
                 return Err(rename::Fail {
                     error,
-                    from_dir_wcc: vfs::WccData { before: from_before, after: from_before_after },
-                    to_dir_wcc: vfs::WccData { before: to_before, after: to_before_after },
+                    from_dir_wcc: from_dir.unchanged_wcc(),
+                    to_dir_wcc: to_dir.unchanged_wcc(),
                 });
             }
             let compatible = from_meta.is_dir() == target_meta.is_dir();
             if !compatible {
                 return Err(rename::Fail {
                     error: vfs::Error::Exist,
-                    from_dir_wcc: vfs::WccData { before: from_before, after: from_before_after },
-                    to_dir_wcc: vfs::WccData { before: to_before, after: to_before_after },
+                    from_dir_wcc: from_dir.unchanged_wcc(),
+                    to_dir_wcc: to_dir.unchanged_wcc(),
                 });
             }
             if target_meta.is_dir() {
@@ -139,11 +91,8 @@ impl rename::Rename for MirrorFS {
                     if iter.next().is_some() {
                         return Err(rename::Fail {
                             error: vfs::Error::Exist,
-                            from_dir_wcc: vfs::WccData {
-                                before: from_before,
-                                after: from_before_after,
-                            },
-                            to_dir_wcc: vfs::WccData { before: to_before, after: to_before_after },
+                            from_dir_wcc: from_dir.unchanged_wcc(),
+                            to_dir_wcc: to_dir.unchanged_wcc(),
                         });
                     }
                 }
@@ -154,22 +103,19 @@ impl rename::Rename for MirrorFS {
         if let Err(error) = fs::rename(&from_path, &to_path).await {
             return Err(rename::Fail {
                 error: Self::io_error_to_vfs(&error),
-                from_dir_wcc: Self::wcc_data(&from_dir_path, from_before),
-                to_dir_wcc: Self::wcc_data(&to_dir_path, to_before),
+                from_dir_wcc: from_dir.wcc_data(),
+                to_dir_wcc: to_dir.wcc_data(),
             });
         }
 
         if let Err(error) = self.rename_cached_path(&from_path, &to_path).await {
             return Err(rename::Fail {
                 error,
-                from_dir_wcc: Self::wcc_data(&from_dir_path, from_before),
-                to_dir_wcc: Self::wcc_data(&to_dir_path, to_before),
+                from_dir_wcc: from_dir.wcc_data(),
+                to_dir_wcc: to_dir.wcc_data(),
             });
         }
 
-        Ok(rename::Success {
-            from_dir_wcc: Self::wcc_data(&from_dir_path, from_before),
-            to_dir_wcc: Self::wcc_data(&to_dir_path, to_before),
-        })
+        Ok(rename::Success { from_dir_wcc: from_dir.wcc_data(), to_dir_wcc: to_dir.wcc_data() })
     }
 }

@@ -3,6 +3,8 @@ use tokio::fs;
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, file, link};
 
+use crate::auth;
+
 use super::MirrorFS;
 
 impl link::Link for MirrorFS {
@@ -14,22 +16,15 @@ impl link::Link for MirrorFS {
                 dir_wcc: vfs::WccData { before: None, after: None },
             });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.link.dir).await {
-            return Err(link::Fail {
-                error,
-                file_attr: None,
-                dir_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
+        let dir = self
+            .resolve_dir_for(cred, &args.link.dir, auth::Access::ModifyDir)
+            .await
+            .map_err(|err| link::Fail { error: err.error, file_attr: None, dir_wcc: err.wcc })?;
 
         let file_path = match self.path_for_handle(&args.file).await {
             Ok(path) => path,
             Err(error) => {
-                return Err(link::Fail {
-                    error,
-                    file_attr: None,
-                    dir_wcc: vfs::WccData { before: None, after: None },
-                });
+                return Err(link::Fail { error, file_attr: None, dir_wcc: dir.unchanged_wcc() });
             }
         };
         let file_attr = Self::file_attr(&file_path);
@@ -37,37 +32,20 @@ impl link::Link for MirrorFS {
             return Err(link::Fail {
                 error: vfs::Error::InvalidArgument,
                 file_attr,
-                dir_wcc: vfs::WccData { before: None, after: None },
+                dir_wcc: dir.unchanged_wcc(),
             });
         }
 
-        let dir_path = match self.path_for_handle(&args.link.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(link::Fail {
-                    error,
-                    file_attr,
-                    dir_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let before = std::fs::symlink_metadata(&dir_path)
-            .ok()
-            .map(|meta| Self::wcc_attr_from_metadata(&meta));
-        let mut target_path = dir_path.clone();
-        target_path.push(args.link.name.as_str());
+        let target_path = dir.child_path(&args.link.name);
         if let Err(error) = fs::hard_link(&file_path, &target_path).await {
             return Err(link::Fail {
                 error: Self::io_error_to_vfs(&error),
                 file_attr,
-                dir_wcc: Self::wcc_data(&dir_path, before),
+                dir_wcc: dir.wcc_data(),
             });
         }
         let _ = self.handle_for_path(&target_path).await;
 
-        Ok(link::Success {
-            file_attr: Self::file_attr(&file_path),
-            dir_wcc: Self::wcc_data(&dir_path, before),
-        })
+        Ok(link::Success { file_attr: Self::file_attr(&file_path), dir_wcc: dir.wcc_data() })
     }
 }
