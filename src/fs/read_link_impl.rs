@@ -21,7 +21,7 @@ impl read_link::ReadLink for MirrorFS {
                 return Err(read_link::Fail { error, symlink_attr: None });
             }
         };
-        let attr = Self::attr_from_metadata(&meta);
+        let attr = self.attr_from_metadata(&meta);
         if !matches!(attr.file_type, file::Type::Symlink) {
             return Err(read_link::Fail {
                 error: vfs::Error::InvalidArgument,

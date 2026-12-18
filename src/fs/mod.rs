@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -60,11 +61,16 @@ pub(crate) const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IR
 pub(crate) const MODE_FULL_MASK: u32 =
     MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
 
+/// Monotonic per-instance tag mixed into reported `fs_id` values so separate
+/// exports on the same host filesystem remain distinct to NFS clients.
+static NEXT_FS_ID: AtomicU64 = AtomicU64::new(0);
+
 /// A file system implementation that mirrors a local directory.
 #[derive(Debug)]
 pub struct MirrorFS {
     fsmap: RwLock<FsMap>,
     generation: u64,
+    fs_id_tag: u64,
     authorizer: Arc<dyn auth::Authorizer>,
 }
 
@@ -77,9 +83,12 @@ impl MirrorFS {
         let generation =
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos()
                 as u64;
+        // Linux kernel `dev_t` fits in the low 32 bits, leaving the high 32 bits
+        // disjoint for the per-export tag.
+        let fs_id_tag = NEXT_FS_ID.fetch_add(1, Ordering::Relaxed) << 32;
         let authorizer: Arc<dyn auth::Authorizer> =
             Arc::new(auth::posix::PosixAuthorizer::new(root_squash));
-        Self { fsmap: RwLock::new(FsMap::new(root)), generation, authorizer }
+        Self { fsmap: RwLock::new(FsMap::new(root)), generation, fs_id_tag, authorizer }
     }
 
     /// Returns the root handle.
@@ -91,7 +100,7 @@ impl MirrorFS {
     ///
     /// The id is assigned by the server when the file system is attached to a
     /// [`nfs_mamont::ServerContext`] and must be set before any handle is handed
-    /// out: it is encoded into the first byte of every file handle.
+    /// out: it is encoded into the first two bytes of every file handle.
     pub async fn set_backend_id(&self, id: file::BackendId) {
         self.fsmap.write().await.set_backend_id(id);
     }
@@ -111,6 +120,7 @@ impl MirrorFS {
         let fsmap = self.fsmap.read().await;
         fsmap.path_for_handle(handle)
     }
+
     /// Returns a handle for a path under the mirror root.
     pub async fn handle_for_path(&self, path: &Path) -> Result<file::Handle, vfs::Error> {
         self.fsmap.write().await.ensure_handle_for_path(path)
@@ -141,7 +151,7 @@ impl MirrorFS {
     ) -> Result<(), vfs::Error> {
         let path = self.path_for_handle(handle).await?;
         let meta = Self::metadata(&path)?;
-        let attr = Self::attr_from_metadata(&meta);
+        let attr = self.attr_from_metadata(&meta);
         if self.authorizer.allows(&self.credentials(cred), &attr, access) {
             Ok(())
         } else {
@@ -194,7 +204,7 @@ impl MirrorFS {
         parent_meta: &Metadata,
         victim_uid: u32,
     ) -> Result<(), vfs::Error> {
-        let parent_attr = Self::attr_from_metadata(parent_meta);
+        let parent_attr = self.attr_from_metadata(parent_meta);
         if self.authorizer.sticky_allows(&self.credentials(cred), &parent_attr, victim_uid) {
             Ok(())
         } else {
@@ -324,7 +334,7 @@ impl MirrorFS {
         left.seconds == right.seconds && left.nanos == right.nanos
     }
 
-    fn attr_from_metadata(meta: &Metadata) -> file::Attr {
+    fn attr_from_metadata(&self, meta: &Metadata) -> file::Attr {
         let file_type = meta.file_type();
         let file_type = if file_type.is_dir() {
             file::Type::Directory
@@ -356,7 +366,7 @@ impl MirrorFS {
                 major: libc::major(meta.rdev()),
                 minor: libc::minor(meta.rdev()),
             },
-            fs_id: meta.dev(),
+            fs_id: meta.dev() ^ self.fs_id_tag,
             file_id: meta.ino(),
             atime: Self::time_from_unix(meta.atime(), meta.atime_nsec()),
             mtime: Self::time_from_unix(meta.mtime(), meta.mtime_nsec()),
@@ -376,10 +386,10 @@ impl MirrorFS {
         std::fs::symlink_metadata(path).map_err(|error| Self::io_error_to_vfs(&error))
     }
 
-    fn wcc_data(path: &Path, before: Option<file::WccAttr>) -> vfs::WccData {
+    fn wcc_data(&self, path: &Path, before: Option<file::WccAttr>) -> vfs::WccData {
         vfs::WccData {
             before,
-            after: std::fs::symlink_metadata(path).ok().map(|meta| Self::attr_from_metadata(&meta)),
+            after: std::fs::symlink_metadata(path).ok().map(|meta| self.attr_from_metadata(&meta)),
         }
     }
 
@@ -399,8 +409,8 @@ impl MirrorFS {
         }
     }
 
-    fn file_attr(path: &Path) -> Option<file::Attr> {
-        std::fs::symlink_metadata(path).ok().map(|meta| Self::attr_from_metadata(&meta))
+    fn file_attr(&self, path: &Path) -> Option<file::Attr> {
+        std::fs::symlink_metadata(path).ok().map(|meta| self.attr_from_metadata(&meta))
     }
 
     /// Stores an exclusive create verifier in the file's mtime (per RFC 1813 §3.3.8).
