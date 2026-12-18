@@ -19,7 +19,7 @@ env:
 jobs:
   build:
     name: Build server
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
 
@@ -45,8 +45,8 @@ jobs:
   pjdfstest:
     name: POSIX conformance (pjdfstest)
     needs: [build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20 # ~1min for a pass on my machine
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -56,7 +56,7 @@ jobs:
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y nfs-common autoconf automake
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: mirror-fs
           path: bin
@@ -80,8 +80,8 @@ jobs:
   cthon:
     name: Connectathon (cthon04)
     needs: [build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20 # ~1min for a pass on my machine
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -94,7 +94,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nfs-common libtirpc-dev pkg-config groff-base time
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: mirror-fs
           path: bin
@@ -118,8 +118,8 @@ jobs:
   xfstests:
     name: xfstests
     needs: [build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60 # ~13min for a pass on my machine
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -144,7 +144,7 @@ jobs:
       # Saved right after the build, so a failing test run still caches it.
       - name: Restore xfstests build
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: nfs-tests/xfstests
           key: xfstests-${{ env.ImageOS }}-${{ env.ImageVersion }}-${{ steps.suite.outputs.sha }}
@@ -155,7 +155,7 @@ jobs:
 
       - name: Save xfstests build
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: nfs-tests/xfstests
           key: ${{ steps.cache.outputs.cache-primary-key }}
@@ -166,7 +166,7 @@ jobs:
             sudo useradd -m -U "$u";
           done;
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: mirror-fs
           path: bin

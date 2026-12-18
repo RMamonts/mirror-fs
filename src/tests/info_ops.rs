@@ -259,7 +259,7 @@ async fn read_dir_returns_sorted_entries_and_rejects_bad_cookie() {
     );
     let names =
         success.entries.iter().map(|entry| entry.file_name.as_str().to_owned()).collect::<Vec<_>>();
-    assert_eq!(names, vec!["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(names, vec![".", "..", "a.txt", "b.txt", "c.txt"]);
 
     let fail = expect_err(
         read_dir::ReadDir::read_dir(
@@ -301,7 +301,9 @@ async fn read_dir_plus_returns_handles_and_supports_pagination() {
         .await,
         "read_dir_plus first page should succeed",
     );
-    assert_eq!(first.entries.len(), 2);
+    let first_names =
+        first.entries.iter().map(|entry| entry.file_name.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(first_names, vec![".", ".."]);
     assert!(!first.eof);
     assert!(first
         .entries
@@ -323,9 +325,10 @@ async fn read_dir_plus_returns_handles_and_supports_pagination() {
         .await,
         "read_dir_plus second page should succeed",
     );
-    assert_eq!(second.entries.len(), 1);
+    let second_names =
+        second.entries.iter().map(|entry| entry.file_name.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(second_names, vec!["a.txt", "b.txt", "c.txt"]);
     assert!(second.eof);
-    assert_eq!(second.entries[0].file_name.as_str(), "c.txt");
 }
 
 #[tokio::test]

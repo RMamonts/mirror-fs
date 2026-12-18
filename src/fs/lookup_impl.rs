@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::lookup;
 
@@ -33,20 +31,10 @@ impl lookup::Lookup for MirrorFS {
 
         let child_path = match args.name.as_str() {
             "." => parent_path.clone(),
-            ".." => {
-                let export_root = match self.exported_root_path().await {
-                    Ok(path) => path,
-                    Err(error) => {
-                        return Err(lookup::Fail { error, dir_attr: Some(parent_attr) });
-                    }
-                };
-
-                if parent_path == export_root {
-                    parent_path.clone()
-                } else {
-                    parent_path.parent().map(PathBuf::from).unwrap_or(parent_path.clone())
-                }
-            }
+            ".." => match self.dot_dot_path(&parent_path).await {
+                Ok(path) => path,
+                Err(error) => return Err(lookup::Fail { error, dir_attr: Some(parent_attr) }),
+            },
             _ => {
                 let mut child_path = parent_path.clone();
                 child_path.push(args.name.as_str());

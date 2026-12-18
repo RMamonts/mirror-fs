@@ -46,23 +46,28 @@ def main():
             if case.find("failure") is not None or case.find("mount-failure") is not None:
                 failed.add(case.get("name"))
 
-    known = set()
+    known = {}
     if args.known.exists():
-        known = {l.split("#", 1)[0].strip() for l in args.known.read_text().splitlines()} - {""}
+        for line in args.known.read_text().splitlines():
+            if entry := line.split("#", 1)[0].strip():
+                known[entry] = line.rstrip()
 
     print(f"\n{len(ran)} tests, {len(failed)} failed")
     if args.update:
-        known = (known - ran) | failed
+        for name in ran - failed:
+            known.pop(name, None)
+        for name in failed:
+            known.setdefault(name, name)
         header = "# xfstests known to fail on mirror-fs.\n# Regenerate with `nfs-tests/xfstests.sh --update [check args]`.\n"
-        args.known.write_text(header + "".join(f"{n}\n" for n in sorted(known)))
+        args.known.write_text(header + "".join(f"{known[n]}\n" for n in sorted(known)))
         if "SUDO_UID" in os.environ:  # keep the file editable by the invoking user
             os.chown(args.known, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
         print(f"updated {args.known}")
         return
-    if fixed := sorted(known & ran - failed):
+    if fixed := sorted(known.keys() & ran - failed):
         print(f"\nNOW PASSING ({len(fixed)}), remove from {args.known.name}:")
         print("\n".join(f"  {f}" for f in fixed))
-    if new := sorted(failed - known):
+    if new := sorted(failed - known.keys()):
         print(f"\nNEW FAILURES ({len(new)}), add to {args.known.name}:")
         print("\n".join(f"  {n}" for n in new))
     if fixed or new:

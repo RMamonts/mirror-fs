@@ -35,14 +35,9 @@ impl<B: Buffer> read::Read<B> for MirrorFS {
             return Err(read::Fail { error, file_attr: Some(attr) });
         }
 
-        let mut file = match File::open(&path).await {
-            Ok(file) => file,
-            Err(error) => {
-                return Err(read::Fail {
-                    error: Self::io_error_to_vfs(&error),
-                    file_attr: Some(attr),
-                });
-            }
+        let mut file = match Self::open_regular(&path, std::fs::OpenOptions::new().read(true)) {
+            Ok(file) => File::from_std(file),
+            Err(error) => return Err(read::Fail { error, file_attr: Some(attr) }),
         };
 
         let file_len = meta.len();
