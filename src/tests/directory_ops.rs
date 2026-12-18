@@ -667,7 +667,7 @@ async fn dir_ops_reject_non_directory_and_symlink_dir_handles() {
             read_dir_plus::ReadDirPlus::read_dir_plus(
                 &ctx.fs,
                 read_dir_plus::Args {
-                    dir: non_dir,
+                    dir: non_dir.clone(),
                     cookie: read_dir::Cookie::new(0),
                     cookie_verifier: read_dir::CookieVerifier::new([0; NFS3_COOKIEVERFSIZE]),
                     dir_count: 0,
@@ -677,6 +677,17 @@ async fn dir_ops_reject_non_directory_and_symlink_dir_handles() {
             )
             .await,
             "read_dir_plus on non-directory should fail with NotDir before Access",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+
+        let err = expect_err(
+            lookup::Lookup::lookup(
+                &ctx.fs,
+                lookup::Args { parent: non_dir.clone(), name: name("victim.txt") },
+                &unprivileged,
+            )
+            .await,
+            "lookup on non-directory should fail with NotDir",
         );
         assert_eq!(err.error, vfs::Error::NotDir);
     }
