@@ -6,7 +6,7 @@ use tracing::info;
 
 use nfs_mamont::vfs::file;
 use nfs_mamont::vfs::file::Path as VfsPath;
-use nfs_mamont::{handle_forever, Allocator, Buffer, ServerContext};
+use nfs_mamont::{handle_forever, BackendRegistry, ServerContext};
 
 use nfs_mamont_util::{MountService, NlmService, PoolAllocator};
 
@@ -20,28 +20,23 @@ pub mod auth;
 mod tests;
 
 /// Attaches one [`fs::MirrorFS`] backend per configured export and registers its root handle with `mount_service`.
-async fn register_exports<A, B>(
-    context: &ServerContext<A, fs::MirrorFS, B>,
+async fn register_exports(
+    backends: &BackendRegistry<fs::MirrorFS>,
     mount_service: &MountService,
     exports: &[config::ExportConfig],
     root_squash: bool,
-) -> std::io::Result<Vec<file::Handle>>
-where
-    A: Allocator<Buffer = B> + Send + Sync + 'static,
-    B: Buffer + 'static,
-{
+) -> std::io::Result<Vec<file::Handle>> {
     let mut handles = Vec::with_capacity(exports.len());
     for export in exports {
+        let vfs_path = VfsPath::new(export.mount_path.clone())?;
         let fs = Arc::new(fs::MirrorFS::new(export.local_path.clone(), root_squash));
-        let backend_id = context.add_backend(fs.clone()).ok_or_else(|| {
+        let backend_id = backends.add(fs.clone()).ok_or_else(|| {
             std::io::Error::other(format!("no free backend slot for export {}", export.mount_path))
         })?;
         fs.set_backend_id(backend_id).await;
 
         let root_handle = fs.root_handle().await;
-        mount_service
-            .add_export(VfsPath::new(export.mount_path.clone())?, root_handle.clone())
-            .await;
+        mount_service.add_export(vfs_path, root_handle.clone()).await;
         handles.push(root_handle);
     }
     Ok(handles)
@@ -71,7 +66,7 @@ async fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind(&args.addr).await?;
 
     let mount_service = Arc::new(MountService::new());
-    register_exports(&context, &mount_service, &config.exports, root_squash).await?;
+    register_exports(&context.backends(), &mount_service, &config.exports, root_squash).await?;
 
     let nlm_service = Arc::new(NlmService::new());
     handle_forever(listener, context, mount_service, nlm_service).await

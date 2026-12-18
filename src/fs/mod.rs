@@ -61,13 +61,16 @@ pub(crate) const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IR
 pub(crate) const MODE_FULL_MASK: u32 =
     MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
 
+/// Monotonic per-instance tag mixed into reported `fs_id` values so separate
+/// exports on the same host filesystem remain distinct to NFS clients.
+static NEXT_FS_ID: AtomicU64 = AtomicU64::new(0);
+
 /// A file system implementation that mirrors a local directory.
 #[derive(Debug)]
 pub struct MirrorFS {
     fsmap: RwLock<FsMap>,
     generation: u64,
-    // has to be an atomic because assigning a BackendId requires wrapping in Arc
-    fs_id_tag: AtomicU64,
+    fs_id_tag: u64,
     authorizer: Arc<dyn auth::Authorizer>,
 }
 
@@ -80,14 +83,12 @@ impl MirrorFS {
         let generation =
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos()
                 as u64;
+        // Linux kernel `dev_t` fits in the low 32 bits, leaving the high 32 bits
+        // disjoint for the per-export tag.
+        let fs_id_tag = NEXT_FS_ID.fetch_add(1, Ordering::Relaxed) << 32;
         let authorizer: Arc<dyn auth::Authorizer> =
             Arc::new(auth::posix::PosixAuthorizer::new(root_squash));
-        Self {
-            fsmap: RwLock::new(FsMap::new(root)),
-            generation,
-            fs_id_tag: AtomicU64::new(0),
-            authorizer,
-        }
+        Self { fsmap: RwLock::new(FsMap::new(root)), generation, fs_id_tag, authorizer }
     }
 
     /// Returns the root handle.
@@ -99,13 +100,9 @@ impl MirrorFS {
     ///
     /// The id is assigned by the server when the file system is attached to a
     /// [`nfs_mamont::ServerContext`] and must be set before any handle is handed
-    /// out: it is encoded into the first bytes of every file handle and mixed
-    /// into reported `fs_id` values so separate exports on the same host
-    /// filesystem remain distinct to NFS clients.
+    /// out: it is encoded into the first two bytes of every file handle.
     pub async fn set_backend_id(&self, id: file::BackendId) {
         self.fsmap.write().await.set_backend_id(id);
-        let tag = (u64::from(id.slot()) << 56) ^ (u64::from(id.generation()) << 48);
-        self.fs_id_tag.store(tag, Ordering::Relaxed);
     }
 
     fn write_verifier(&self) -> write::Verifier {
@@ -369,7 +366,7 @@ impl MirrorFS {
                 major: libc::major(meta.rdev()),
                 minor: libc::minor(meta.rdev()),
             },
-            fs_id: meta.dev() ^ self.fs_id_tag.load(Ordering::Relaxed),
+            fs_id: meta.dev() ^ self.fs_id_tag,
             file_id: meta.ino(),
             atime: Self::time_from_unix(meta.atime(), meta.atime_nsec()),
             mtime: Self::time_from_unix(meta.mtime(), meta.mtime_nsec()),
