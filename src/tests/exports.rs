@@ -8,7 +8,7 @@ use nfs_mamont::vfs::{get_attr, lookup, read_dir, read_dir_plus};
 use nfs_mamont::ServerContext;
 use nfs_mamont_util::{MountService, PoolAllocator};
 
-use crate::config::{AllocatorConfig, ExportConfig};
+use crate::config::ExportConfig;
 use crate::register_exports;
 
 #[tokio::test]
@@ -20,9 +20,8 @@ async fn separate_exports_get_distinct_backends_fs_ids_and_isolated_dotdot() {
     std::fs::create_dir_all(&export_b).unwrap();
     std::fs::write(export_a.join("file.txt"), b"x").unwrap();
 
-    let alloc = AllocatorConfig::default();
     let context = ServerContext::new(
-        Arc::new(PoolAllocator::new(alloc.buffer_size, alloc.buffer_count)),
+        Arc::new(PoolAllocator::new(NonZeroUsize::new(4).unwrap(), NonZeroUsize::new(4).unwrap())),
         NonZeroUsize::new(2).unwrap(),
     );
     let mount_service = MountService::new();
@@ -117,10 +116,11 @@ async fn separate_exports_get_distinct_backends_fs_ids_and_isolated_dotdot() {
     .ok()
     .expect("read_dir_plus at export root should succeed")
     .entries;
-    if let Some(dotdot_entry) =
-        dir_entries.into_iter().find(|entry| entry.file_name.as_str() == "..")
-    {
-        assert_eq!(dotdot_entry.file_handle.unwrap(), handles[0]);
-        assert_eq!(dotdot_entry.file_id, attr_a.file_id);
-    }
+
+    let dotdot_entry = dir_entries
+        .into_iter()
+        .find(|entry| entry.file_name.as_str() == "..")
+        .expect("missing '..' entry");
+    assert_eq!(dotdot_entry.file_handle.unwrap(), handles[0]);
+    assert_eq!(dotdot_entry.file_id, attr_a.file_id);
 }
