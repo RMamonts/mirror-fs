@@ -3,6 +3,8 @@ use nfs_mamont::vfs::{self, rm_dir};
 
 use std::os::unix::fs::MetadataExt;
 
+use crate::auth;
+
 use super::MirrorFS;
 
 impl rm_dir::RmDir for MirrorFS {
@@ -23,63 +25,31 @@ impl rm_dir::RmDir for MirrorFS {
                 dir_wcc: vfs::WccData { before: None, after: None },
             });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.object.dir).await {
-            return Err(rm_dir::Fail {
-                error,
-                dir_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
-
-        let dir_path = match self.path_for_handle(&args.object.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(rm_dir::Fail {
-                    error,
-                    dir_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let before = std::fs::symlink_metadata(&dir_path)
-            .ok()
-            .map(|meta| Self::wcc_attr_from_metadata(&meta));
-        let child_path = match self.child_path(&args.object.dir, &args.object.name).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(rm_dir::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
-            }
-        };
+        let dir = self
+            .resolve_dir_for(cred, &args.object.dir, auth::Access::ModifyDir)
+            .await
+            .map_err(|err| rm_dir::Fail { error: err.error, dir_wcc: err.wcc })?;
+        let child_path = dir.child_path(&args.object.name);
         let child_meta = match Self::metadata(&child_path) {
             Ok(meta) => meta,
-            Err(error) => {
-                return Err(rm_dir::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
-            }
+            Err(error) => return Err(rm_dir::Fail { error, dir_wcc: dir.wcc_data() }),
         };
         if !child_meta.is_dir() {
-            return Err(rm_dir::Fail {
-                error: vfs::Error::NotDir,
-                dir_wcc: Self::wcc_data(&dir_path, before),
-            });
+            return Err(rm_dir::Fail { error: vfs::Error::NotDir, dir_wcc: dir.wcc_data() });
         }
 
-        let dir_meta = match Self::metadata(&dir_path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                return Err(rm_dir::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
-            }
-        };
-        if let Err(error) = self.check_sticky(cred, &dir_meta, child_meta.uid()).await {
-            return Err(rm_dir::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) });
+        if let Err(error) = self.check_sticky(cred, &dir.meta, child_meta.uid()).await {
+            return Err(rm_dir::Fail { error, dir_wcc: dir.wcc_data() });
         }
 
         match std::fs::remove_dir(&child_path) {
             Ok(()) => {
                 self.remove_cached_path(&child_path).await;
-                Ok(rm_dir::Success { wcc_data: Self::wcc_data(&dir_path, before) })
+                Ok(rm_dir::Success { wcc_data: dir.wcc_data() })
             }
-            Err(error) => Err(rm_dir::Fail {
-                error: Self::io_error_to_vfs(&error),
-                dir_wcc: Self::wcc_data(&dir_path, before),
-            }),
+            Err(error) => {
+                Err(rm_dir::Fail { error: Self::io_error_to_vfs(&error), dir_wcc: dir.wcc_data() })
+            }
         }
     }
 }

@@ -3,6 +3,8 @@ use tokio::fs;
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, mk_dir};
 
+use crate::auth;
+
 use super::MirrorFS;
 
 impl mk_dir::MkDir for MirrorFS {
@@ -17,52 +19,29 @@ impl mk_dir::MkDir for MirrorFS {
                 dir_wcc: vfs::WccData { before: None, after: None },
             });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.object.dir).await {
-            return Err(mk_dir::Fail {
-                error,
-                dir_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
-        let dir_path = match self.path_for_handle(&args.object.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(mk_dir::Fail {
-                    error,
-                    dir_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let before = std::fs::symlink_metadata(&dir_path)
-            .ok()
-            .map(|meta| Self::wcc_attr_from_metadata(&meta));
-        let mut child_path = dir_path.clone();
-        child_path.push(args.object.name.as_str());
+        let dir = self
+            .resolve_dir_for(cred, &args.object.dir, auth::Access::ModifyDir)
+            .await
+            .map_err(|err| mk_dir::Fail { error: err.error, dir_wcc: err.wcc })?;
+        let child_path = dir.child_path(&args.object.name);
         if let Err(error) = fs::create_dir(&child_path).await {
             return Err(mk_dir::Fail {
                 error: Self::io_error_to_vfs(&error),
-                dir_wcc: Self::wcc_data(&dir_path, before),
+                dir_wcc: dir.wcc_data(),
             });
         }
         if let Err(error) = Self::apply_set_attr(&child_path, &args.attr) {
-            return Err(mk_dir::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) });
+            return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() });
         }
         let attr = match Self::metadata(&child_path) {
             Ok(meta) => Self::attr_from_metadata(&meta),
-            Err(error) => {
-                return Err(mk_dir::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
-            }
+            Err(error) => return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() }),
         };
         let handle = match self.handle_for_path(&child_path).await {
             Ok(handle) => handle,
-            Err(error) => {
-                return Err(mk_dir::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
-            }
+            Err(error) => return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() }),
         };
 
-        Ok(mk_dir::Success {
-            file: Some(handle),
-            attr: Some(attr),
-            wcc_data: Self::wcc_data(&dir_path, before),
-        })
+        Ok(mk_dir::Success { file: Some(handle), attr: Some(attr), wcc_data: dir.wcc_data() })
     }
 }

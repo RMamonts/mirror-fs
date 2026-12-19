@@ -1,6 +1,8 @@
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, read_dir};
 
+use crate::auth;
+
 use super::MirrorFS;
 
 impl read_dir::ReadDir for MirrorFS {
@@ -9,30 +11,19 @@ impl read_dir::ReadDir for MirrorFS {
         args: read_dir::Args,
         cred: &Credential,
     ) -> Result<read_dir::Success, read_dir::Fail> {
-        if let Err(error) = self.require_read(cred, &args.dir).await {
-            return Err(read_dir::Fail { error, dir_attr: None });
-        }
-        let dir_path = match self.path_for_handle(&args.dir).await {
-            Ok(path) => path,
-            Err(error) => return Err(read_dir::Fail { error, dir_attr: None }),
-        };
-        let dir_meta = match Self::metadata(&dir_path) {
-            Ok(meta) => meta,
-            Err(error) => return Err(read_dir::Fail { error, dir_attr: None }),
-        };
-        let dir_attr = Self::attr_from_metadata(&dir_meta);
-        if let Err(error) = Self::validate_directory(&dir_attr) {
-            return Err(read_dir::Fail { error, dir_attr: Some(dir_attr) });
-        }
+        let dir = self
+            .resolve_dir_for(cred, &args.dir, auth::Access::Read)
+            .await
+            .map_err(|err| read_dir::Fail { error: err.error, dir_attr: err.wcc.after })?;
 
-        let verifier = Self::cookie_verifier_for_attr(&dir_attr);
+        let verifier = Self::cookie_verifier_for_attr(&dir.attr);
         if !args.cookie.is_zero() && args.cookie_verifier != verifier {
-            return Err(read_dir::Fail { error: vfs::Error::BadCookie, dir_attr: Some(dir_attr) });
+            return Err(read_dir::Fail { error: vfs::Error::BadCookie, dir_attr: Some(dir.attr) });
         }
 
-        let entries = match self.list_directory_entries(&dir_path).await {
+        let entries = match self.list_directory_entries(&dir.path).await {
             Ok(entries) => entries,
-            Err(error) => return Err(read_dir::Fail { error, dir_attr: Some(dir_attr) }),
+            Err(error) => return Err(read_dir::Fail { error, dir_attr: Some(dir.attr) }),
         };
 
         let total_entries = entries.len();
@@ -56,7 +47,7 @@ impl read_dir::ReadDir for MirrorFS {
         let eof = start >= total_entries || start.saturating_add(result.len()) >= total_entries;
 
         Ok(read_dir::Success {
-            dir_attr: Some(dir_attr),
+            dir_attr: Some(dir.attr),
             cookie_verifier: verifier,
             entries: result,
             eof,

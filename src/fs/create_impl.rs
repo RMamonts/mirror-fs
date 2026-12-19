@@ -3,6 +3,8 @@ use tokio::fs::OpenOptions;
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, create};
 
+use crate::auth;
+
 use super::{MirrorFS, DEFAULT_SET_ATTR};
 
 impl create::Create for MirrorFS {
@@ -17,39 +19,11 @@ impl create::Create for MirrorFS {
                 wcc_data: vfs::WccData { before: None, after: None },
             });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.object.dir).await {
-            return Err(create::Fail {
-                error,
-                wcc_data: vfs::WccData { before: None, after: None },
-            });
-        }
-
-        let dir_path = match self.path_for_handle(&args.object.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(create::Fail {
-                    error,
-                    wcc_data: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let dir_meta = match Self::metadata(&dir_path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                return Err(create::Fail {
-                    error,
-                    wcc_data: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let before = Some(Self::wcc_attr_from_metadata(&dir_meta));
-        let dir_attr = Self::attr_from_metadata(&dir_meta);
-        if let Err(error) = Self::validate_directory(&dir_attr) {
-            return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
-        }
-
-        let mut child_path = dir_path.clone();
-        child_path.push(args.object.name.as_str());
+        let dir = self
+            .resolve_dir_for(cred, &args.object.dir, auth::Access::ModifyDir)
+            .await
+            .map_err(|err| create::Fail { error: err.error, wcc_data: err.wcc })?;
+        let child_path = dir.child_path(&args.object.name);
 
         let apply_attr = match &args.how {
             create::How::Unchecked(attr) => {
@@ -63,7 +37,7 @@ impl create::Create for MirrorFS {
                     Err(error) => {
                         return Err(create::Fail {
                             error: Self::io_error_to_vfs(&error),
-                            wcc_data: Self::wcc_data(&dir_path, before),
+                            wcc_data: dir.wcc_data(),
                         });
                     }
                 }
@@ -75,7 +49,7 @@ impl create::Create for MirrorFS {
                 {
                     return Err(create::Fail {
                         error: Self::io_error_to_vfs(&error),
-                        wcc_data: Self::wcc_data(&dir_path, before),
+                        wcc_data: dir.wcc_data(),
                     });
                 }
                 attr
@@ -89,14 +63,14 @@ impl create::Create for MirrorFS {
                         if !Self::check_exclusive_verifier(&child_path, &verifier.0) {
                             return Err(create::Fail {
                                 error: vfs::Error::Exist,
-                                wcc_data: Self::wcc_data(&dir_path, before),
+                                wcc_data: dir.wcc_data(),
                             });
                         }
                     }
                     Err(error) => {
                         return Err(create::Fail {
                             error: Self::io_error_to_vfs(&error),
-                            wcc_data: Self::wcc_data(&dir_path, before),
+                            wcc_data: dir.wcc_data(),
                         });
                     }
                 }
@@ -105,26 +79,22 @@ impl create::Create for MirrorFS {
         };
 
         if let Err(error) = Self::apply_set_attr(&child_path, apply_attr) {
-            return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+            return Err(create::Fail { error, wcc_data: dir.wcc_data() });
         }
 
         let attr = match Self::metadata(&child_path) {
             Ok(meta) => Self::attr_from_metadata(&meta),
             Err(error) => {
-                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+                return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
         };
         let handle = match self.handle_for_path(&child_path).await {
             Ok(handle) => handle,
             Err(error) => {
-                return Err(create::Fail { error, wcc_data: Self::wcc_data(&dir_path, before) });
+                return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
         };
 
-        Ok(create::Success {
-            file: Some(handle),
-            attr: Some(attr),
-            wcc_data: Self::wcc_data(&dir_path, before),
-        })
+        Ok(create::Success { file: Some(handle), attr: Some(attr), wcc_data: dir.wcc_data() })
     }
 }
