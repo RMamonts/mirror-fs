@@ -28,14 +28,14 @@ impl remove::Remove for MirrorFS {
         let child_path = dir.child_path(&args.object.name);
         let child_meta = match Self::metadata(&child_path) {
             Ok(meta) => meta,
-            Err(error) => return Err(remove::Fail { error, dir_wcc: dir.unchanged_wcc() }),
+            Err(error) => return Err(remove::Fail { error, dir_wcc: dir.wcc_data() }),
         };
         if child_meta.is_dir() {
-            return Err(remove::Fail { error: vfs::Error::IsDir, dir_wcc: dir.unchanged_wcc() });
+            return Err(remove::Fail { error: vfs::Error::IsDir, dir_wcc: dir.wcc_data() });
         }
 
         if let Err(error) = self.check_sticky(cred, &dir.meta, child_meta.uid()).await {
-            return Err(remove::Fail { error, dir_wcc: dir.unchanged_wcc() });
+            return Err(remove::Fail { error, dir_wcc: dir.wcc_data() });
         }
 
         if let Err(error) = fs::remove_file(&child_path).await {

@@ -37,7 +37,7 @@ impl rename::Rename for MirrorFS {
             .await
             .map_err(|err| rename::Fail {
                 error: err.error,
-                from_dir_wcc: from_dir.unchanged_wcc(),
+                from_dir_wcc: from_dir.wcc_data(),
                 to_dir_wcc: err.wcc,
             })?;
 
@@ -46,8 +46,8 @@ impl rename::Rename for MirrorFS {
 
         if from_path == to_path {
             return Ok(rename::Success {
-                from_dir_wcc: from_dir.unchanged_wcc(),
-                to_dir_wcc: to_dir.unchanged_wcc(),
+                from_dir_wcc: from_dir.wcc_data(),
+                to_dir_wcc: to_dir.wcc_data(),
             });
         }
 
@@ -56,8 +56,8 @@ impl rename::Rename for MirrorFS {
             Err(error) => {
                 return Err(rename::Fail {
                     error,
-                    from_dir_wcc: from_dir.unchanged_wcc(),
-                    to_dir_wcc: to_dir.unchanged_wcc(),
+                    from_dir_wcc: from_dir.wcc_data(),
+                    to_dir_wcc: to_dir.wcc_data(),
                 });
             }
         };
@@ -74,16 +74,16 @@ impl rename::Rename for MirrorFS {
             if let Err(error) = self.check_sticky(cred, &to_dir.meta, target_meta.uid()).await {
                 return Err(rename::Fail {
                     error,
-                    from_dir_wcc: from_dir.unchanged_wcc(),
-                    to_dir_wcc: to_dir.unchanged_wcc(),
+                    from_dir_wcc: from_dir.wcc_data(),
+                    to_dir_wcc: to_dir.wcc_data(),
                 });
             }
             let compatible = from_meta.is_dir() == target_meta.is_dir();
             if !compatible {
                 return Err(rename::Fail {
                     error: vfs::Error::Exist,
-                    from_dir_wcc: from_dir.unchanged_wcc(),
-                    to_dir_wcc: to_dir.unchanged_wcc(),
+                    from_dir_wcc: from_dir.wcc_data(),
+                    to_dir_wcc: to_dir.wcc_data(),
                 });
             }
             if target_meta.is_dir() {
@@ -91,8 +91,8 @@ impl rename::Rename for MirrorFS {
                     if iter.next().is_some() {
                         return Err(rename::Fail {
                             error: vfs::Error::Exist,
-                            from_dir_wcc: from_dir.unchanged_wcc(),
-                            to_dir_wcc: to_dir.unchanged_wcc(),
+                            from_dir_wcc: from_dir.wcc_data(),
+                            to_dir_wcc: to_dir.wcc_data(),
                         });
                     }
                 }

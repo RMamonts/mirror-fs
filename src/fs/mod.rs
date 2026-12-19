@@ -80,10 +80,6 @@ impl DirContext {
         child
     }
 
-    pub(super) fn unchanged_wcc(&self) -> vfs::WccData {
-        vfs::WccData { before: self.before, after: Some(self.attr.clone()) }
-    }
-
     pub(super) fn wcc_data(&self) -> vfs::WccData {
         MirrorFS::wcc_data(&self.path, self.before)
     }

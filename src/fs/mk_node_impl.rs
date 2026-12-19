@@ -32,16 +32,13 @@ impl mk_node::MkNode for MirrorFS {
 
         // Device nodes need `CAP_MKNOD`, which only a privileged caller has.
         if device.is_some() && !self.credentials(cred).privileged {
-            return Err(mk_node::Fail {
-                error: vfs::Error::Permission,
-                dir_wcc: dir.unchanged_wcc(),
-            });
+            return Err(mk_node::Fail { error: vfs::Error::Permission, dir_wcc: dir.wcc_data() });
         }
         let node_path = dir.child_path(&args.object.name);
 
         let c_path = match Self::c_path(&node_path) {
             Ok(path) => path,
-            Err(error) => return Err(mk_node::Fail { error, dir_wcc: dir.unchanged_wcc() }),
+            Err(error) => return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() }),
         };
         let dev = device.map_or(0, |device| libc::makedev(device.major, device.minor));
         let mode = kind | (attr.mode.unwrap_or(0o644) & MODE_FULL_MASK);
