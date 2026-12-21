@@ -1,6 +1,8 @@
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, symlink};
 
+use crate::auth;
+
 use super::MirrorFS;
 
 impl symlink::Symlink for MirrorFS {
@@ -15,55 +17,31 @@ impl symlink::Symlink for MirrorFS {
                 dir_wcc: vfs::WccData { before: None, after: None },
             });
         }
-        if let Err(error) = self.require_dir_modify(cred, &args.object.dir).await {
-            return Err(symlink::Fail {
-                error,
-                dir_wcc: vfs::WccData { before: None, after: None },
-            });
-        }
-
-        let dir_path = match self.path_for_handle(&args.object.dir).await {
-            Ok(path) => path,
-            Err(error) => {
-                return Err(symlink::Fail {
-                    error,
-                    dir_wcc: vfs::WccData { before: None, after: None },
-                });
-            }
-        };
-        let before = std::fs::symlink_metadata(&dir_path)
-            .ok()
-            .map(|meta| Self::wcc_attr_from_metadata(&meta));
-        let mut link_path = dir_path.clone();
-        link_path.push(args.object.name.as_str());
+        let dir = self
+            .resolve_dir_for(cred, &args.object.dir, auth::Access::ModifyDir)
+            .await
+            .map_err(|err| symlink::Fail { error: err.error, dir_wcc: err.wcc })?;
+        let link_path = dir.child_path(&args.object.name);
 
         match std::os::unix::fs::symlink(args.path.as_path(), &link_path) {
             Ok(()) => {}
             Err(error) => {
                 return Err(symlink::Fail {
                     error: Self::io_error_to_vfs(&error),
-                    dir_wcc: Self::wcc_data(&dir_path, before),
+                    dir_wcc: dir.wcc_data(),
                 });
             }
         }
 
         let attr = match Self::metadata(&link_path) {
             Ok(meta) => Self::attr_from_metadata(&meta),
-            Err(error) => {
-                return Err(symlink::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
-            }
+            Err(error) => return Err(symlink::Fail { error, dir_wcc: dir.wcc_data() }),
         };
         let handle = match self.handle_for_path(&link_path).await {
             Ok(handle) => handle,
-            Err(error) => {
-                return Err(symlink::Fail { error, dir_wcc: Self::wcc_data(&dir_path, before) })
-            }
+            Err(error) => return Err(symlink::Fail { error, dir_wcc: dir.wcc_data() }),
         };
 
-        Ok(symlink::Success {
-            file: Some(handle),
-            attr: Some(attr),
-            wcc_data: Self::wcc_data(&dir_path, before),
-        })
+        Ok(symlink::Success { file: Some(handle), attr: Some(attr), wcc_data: dir.wcc_data() })
     }
 }

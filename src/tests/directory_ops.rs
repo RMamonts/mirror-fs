@@ -1,8 +1,17 @@
+use std::os::unix::fs::PermissionsExt;
+
+use nfs_mamont::auth::{AuthSysParams, Credential};
+use nfs_mamont::consts::nfsv3::NFS3_COOKIEVERFSIZE;
 use nfs_mamont::vfs;
+use nfs_mamont::vfs::create;
 use nfs_mamont::vfs::file;
 use nfs_mamont::vfs::get_attr;
+use nfs_mamont::vfs::link;
 use nfs_mamont::vfs::lookup;
 use nfs_mamont::vfs::mk_dir;
+use nfs_mamont::vfs::mk_node;
+use nfs_mamont::vfs::read_dir;
+use nfs_mamont::vfs::read_dir_plus;
 use nfs_mamont::vfs::read_link;
 use nfs_mamont::vfs::remove;
 use nfs_mamont::vfs::rename;
@@ -10,8 +19,8 @@ use nfs_mamont::vfs::rm_dir;
 use nfs_mamont::vfs::symlink;
 
 use super::helpers::{
-    assert_wcc_present, create_dir, cred, dir_op, expect_err, expect_ok, file_path, name,
-    write_file, TestContext,
+    assert_wcc_present, create_dir, create_symlink, cred, default_new_attr, dir_op, expect_err,
+    expect_ok, file_path, name, write_file, TestContext,
 };
 
 #[tokio::test]
@@ -466,4 +475,232 @@ async fn directory_lifecycle_create_symlink_rename_and_remove() {
     );
     assert_wcc_present(&removed_dir.wcc_data);
     assert!(!ctx.root_path().join("docs-renamed").exists());
+}
+
+#[tokio::test]
+async fn dir_ops_reject_non_directory_and_symlink_dir_handles() {
+    let ctx = TestContext::new();
+    let outside = tempfile::tempdir().unwrap();
+    write_file(outside.path(), "victim.txt", b"keep");
+    create_dir(outside.path(), "victim-dir");
+    create_symlink(ctx.root_path(), outside.path().to_str().unwrap(), "dir-link");
+
+    let regular_path = write_file(ctx.root_path(), "plain.txt", b"data");
+    std::fs::set_permissions(&regular_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    write_file(ctx.root_path(), "target.txt", b"target");
+    create_dir(ctx.root_path(), "real-dir");
+    write_file(ctx.root_path(), "real-dir/moveme.txt", b"move");
+
+    let root = ctx.root_handle().await;
+    let regular = ctx.lookup_handle(root.clone(), "plain.txt").await;
+    let dir_link = ctx.lookup_handle(root.clone(), "dir-link").await;
+    let target = ctx.lookup_handle(root.clone(), "target.txt").await;
+    let real_dir = ctx.lookup_handle(root, "real-dir").await;
+
+    let unprivileged = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: 54321,
+        gid: 54321,
+        gids: Vec::new(),
+    });
+
+    for non_dir in [regular.clone(), dir_link.clone()] {
+        let err = expect_err(
+            create::Create::create(
+                &ctx.fs,
+                create::Args {
+                    object: dir_op(non_dir.clone(), "created.txt"),
+                    how: create::How::Guarded(default_new_attr()),
+                },
+                &cred(),
+            )
+            .await,
+            "create on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.wcc_data);
+
+        let err = expect_err(
+            mk_node::MkNode::mk_node(
+                &ctx.fs,
+                mk_node::Args {
+                    object: dir_op(non_dir.clone(), "fifo"),
+                    what: mk_node::What::Fifo(default_new_attr()),
+                },
+                &cred(),
+            )
+            .await,
+            "mk_node on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.dir_wcc);
+
+        let err = expect_err(
+            mk_dir::MkDir::mk_dir(
+                &ctx.fs,
+                mk_dir::Args {
+                    object: dir_op(non_dir.clone(), "subdir"),
+                    attr: default_new_attr(),
+                },
+                &cred(),
+            )
+            .await,
+            "mk_dir on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.dir_wcc);
+
+        let err = expect_err(
+            rm_dir::RmDir::rm_dir(
+                &ctx.fs,
+                rm_dir::Args { object: dir_op(non_dir.clone(), "victim-dir") },
+                &cred(),
+            )
+            .await,
+            "rm_dir on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.dir_wcc);
+
+        let err = expect_err(
+            remove::Remove::remove(
+                &ctx.fs,
+                remove::Args { object: dir_op(non_dir.clone(), "victim.txt") },
+                &cred(),
+            )
+            .await,
+            "remove on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.dir_wcc);
+
+        let err = expect_err(
+            symlink::Symlink::symlink(
+                &ctx.fs,
+                symlink::Args {
+                    object: dir_op(non_dir.clone(), "new-link"),
+                    attr: default_new_attr(),
+                    path: file_path("target.txt"),
+                },
+                &cred(),
+            )
+            .await,
+            "symlink on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.dir_wcc);
+
+        let err = expect_err(
+            link::Link::link(
+                &ctx.fs,
+                link::Args { file: target.clone(), link: dir_op(non_dir.clone(), "hardlink") },
+                &cred(),
+            )
+            .await,
+            "link on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.dir_wcc);
+
+        let err = expect_err(
+            rename::Rename::rename(
+                &ctx.fs,
+                rename::Args {
+                    from: dir_op(non_dir.clone(), "victim.txt"),
+                    to: dir_op(real_dir.clone(), "stolen.txt"),
+                },
+                &cred(),
+            )
+            .await,
+            "rename from non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.from_dir_wcc);
+
+        let err = expect_err(
+            rename::Rename::rename(
+                &ctx.fs,
+                rename::Args {
+                    from: dir_op(real_dir.clone(), "moveme.txt"),
+                    to: dir_op(non_dir.clone(), "moved.txt"),
+                },
+                &cred(),
+            )
+            .await,
+            "rename into non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+        assert_wcc_present(&err.to_dir_wcc);
+
+        let err = expect_err(
+            rename::Rename::rename(
+                &ctx.fs,
+                rename::Args {
+                    from: dir_op(non_dir.clone(), "same"),
+                    to: dir_op(non_dir.clone(), "same"),
+                },
+                &cred(),
+            )
+            .await,
+            "self-rename on non-directory should fail",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+
+        let err = expect_err(
+            read_dir::ReadDir::read_dir(
+                &ctx.fs,
+                read_dir::Args {
+                    dir: non_dir.clone(),
+                    cookie: read_dir::Cookie::new(0),
+                    cookie_verifier: read_dir::CookieVerifier::new([0; NFS3_COOKIEVERFSIZE]),
+                    count: 4096,
+                },
+                &unprivileged,
+            )
+            .await,
+            "read_dir on non-directory should fail with NotDir before Access",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+
+        let err = expect_err(
+            read_dir_plus::ReadDirPlus::read_dir_plus(
+                &ctx.fs,
+                read_dir_plus::Args {
+                    dir: non_dir.clone(),
+                    cookie: read_dir::Cookie::new(0),
+                    cookie_verifier: read_dir::CookieVerifier::new([0; NFS3_COOKIEVERFSIZE]),
+                    dir_count: 0,
+                    max_count: 4096,
+                },
+                &unprivileged,
+            )
+            .await,
+            "read_dir_plus on non-directory should fail with NotDir before Access",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+
+        let err = expect_err(
+            lookup::Lookup::lookup(
+                &ctx.fs,
+                lookup::Args { parent: non_dir.clone(), name: name("victim.txt") },
+                &unprivileged,
+            )
+            .await,
+            "lookup on non-directory should fail with NotDir",
+        );
+        assert_eq!(err.error, vfs::Error::NotDir);
+    }
+
+    // Nothing should have been created, removed, or moved via `dir-link`.
+    assert!(outside.path().join("victim.txt").exists());
+    assert!(outside.path().join("victim-dir").is_dir());
+    assert!(!outside.path().join("created.txt").exists());
+    assert!(!outside.path().join("fifo").exists());
+    assert!(!outside.path().join("subdir").exists());
+    assert!(!outside.path().join("new-link").exists());
+    assert!(!outside.path().join("hardlink").exists());
+    assert!(!outside.path().join("moved.txt").exists());
+    assert!(ctx.root_path().join("real-dir/moveme.txt").exists());
+    assert!(!ctx.root_path().join("real-dir/stolen.txt").exists());
 }
