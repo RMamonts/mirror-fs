@@ -54,7 +54,7 @@ impl mk_node::MkNode for MirrorFS {
         }
 
         let attr = match Self::metadata(&node_path) {
-            Ok(meta) => Self::attr_from_metadata(&meta),
+            Ok(meta) => self.attr_from_metadata(&meta),
             Err(error) => return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() }),
         };
         let handle = match self.handle_for_path(&node_path).await {

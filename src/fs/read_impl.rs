@@ -30,7 +30,7 @@ impl<B: Buffer> read::Read<B> for MirrorFS {
                 return Err(read::Fail { error, file_attr: None });
             }
         };
-        let attr = Self::attr_from_metadata(&meta);
+        let attr = self.attr_from_metadata(&meta);
         if let Err(error) = Self::validate_regular(&attr) {
             return Err(read::Fail { error, file_attr: Some(attr) });
         }

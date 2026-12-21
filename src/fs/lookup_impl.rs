@@ -41,7 +41,7 @@ impl lookup::Lookup for MirrorFS {
 
         Ok(lookup::Success {
             file: child_handle,
-            file_attr: Some(Self::attr_from_metadata(&child_meta)),
+            file_attr: Some(self.attr_from_metadata(&child_meta)),
             dir_attr: Some(parent.attr),
         })
     }

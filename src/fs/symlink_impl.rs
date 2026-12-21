@@ -34,7 +34,7 @@ impl symlink::Symlink for MirrorFS {
         }
 
         let attr = match Self::metadata(&link_path) {
-            Ok(meta) => Self::attr_from_metadata(&meta),
+            Ok(meta) => self.attr_from_metadata(&meta),
             Err(error) => return Err(symlink::Fail { error, dir_wcc: dir.wcc_data() }),
         };
         let handle = match self.handle_for_path(&link_path).await {

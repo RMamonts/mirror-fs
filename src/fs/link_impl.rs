@@ -27,7 +27,7 @@ impl link::Link for MirrorFS {
                 return Err(link::Fail { error, file_attr: None, dir_wcc: dir.wcc_data() });
             }
         };
-        let file_attr = Self::file_attr(&file_path);
+        let file_attr = self.file_attr(&file_path);
         if matches!(file_attr.as_ref().map(|attr| attr.file_type), Some(file::Type::Directory)) {
             return Err(link::Fail {
                 error: vfs::Error::InvalidArgument,
@@ -46,6 +46,6 @@ impl link::Link for MirrorFS {
         }
         let _ = self.handle_for_path(&target_path).await;
 
-        Ok(link::Success { file_attr: Self::file_attr(&file_path), dir_wcc: dir.wcc_data() })
+        Ok(link::Success { file_attr: self.file_attr(&file_path), dir_wcc: dir.wcc_data() })
     }
 }

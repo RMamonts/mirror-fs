@@ -1,7 +1,5 @@
 # xfstests known to fail on mirror-fs.
 # Regenerate with `nfs-tests/xfstests.sh --update [check args]`.
-generic/306 # fs_id aliasing, fix later
-generic/309 # fs_id aliasing, fix later
 generic/452 # copies and renames `ls`, which is a multicall binary on ubuntu (uutils)
 generic/597 # chown bugs, fix later
 generic/598 # chown

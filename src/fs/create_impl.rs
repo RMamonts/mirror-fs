@@ -83,7 +83,7 @@ impl create::Create for MirrorFS {
         }
 
         let attr = match Self::metadata(&child_path) {
-            Ok(meta) => Self::attr_from_metadata(&meta),
+            Ok(meta) => self.attr_from_metadata(&meta),
             Err(error) => {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
