@@ -3,7 +3,7 @@ use std::os::unix::fs::MetadataExt;
 use tokio::fs;
 
 use nfs_mamont::auth::Credential;
-use nfs_mamont::vfs::{self, mk_dir};
+use nfs_mamont::vfs::{self, file, mk_dir};
 
 use crate::auth;
 
@@ -26,6 +26,9 @@ impl mk_dir::MkDir for MirrorFS {
             .await
             .map_err(|err| mk_dir::Fail { error: err.error, dir_wcc: err.wcc })?;
         let child_path = dir.child_path(&args.object.name);
+        if let Err(error) = self.check_create_chown(&dir, file::Type::Directory, &args.attr, cred) {
+            return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() });
+        }
         if let Err(error) = fs::create_dir(&child_path).await {
             return Err(mk_dir::Fail {
                 error: Self::io_error_to_vfs(&error),
@@ -43,7 +46,7 @@ impl mk_dir::MkDir for MirrorFS {
                 new_attr.mode = Some(mode | 0o2000);
             }
         }
-        if let Err(error) = self.apply_set_attr(&child_path, &new_attr, cred) {
+        if let Err(error) = Self::apply_set_attr(&child_path, &new_attr) {
             return Err(mk_dir::Fail { error, dir_wcc: dir.wcc_data() });
         }
         let attr = match Self::metadata(&child_path) {

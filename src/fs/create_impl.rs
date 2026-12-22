@@ -1,7 +1,7 @@
 use tokio::fs::OpenOptions;
 
 use nfs_mamont::auth::Credential;
-use nfs_mamont::vfs::{self, create, set_attr};
+use nfs_mamont::vfs::{self, create, file, set_attr};
 
 use crate::auth::{self, Access};
 
@@ -27,25 +27,47 @@ impl create::Create for MirrorFS {
 
         let (apply_attr, created) = match args.how {
             create::How::Unchecked(attr) => {
-                // Use O_CREAT | O_EXCL (.create_new) rather than O_CREAT (.create)
-                // so an existing object is never opened or followed: it may be a
-                // symlink (including a dangling one or one pointing outside the
-                // export), a FIFO, or a device node.
-                match OpenOptions::new().write(true).create_new(true).open(&child_path).await {
-                    Ok(_) => (attr, true),
-                    Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        // In nfsd, for an existing object, UNCHECKED only honors truncation (`size`),
-                        (set_attr::NewAttr { size: attr.size, ..DEFAULT_SET_ATTR }, false)
+                // `attr.uid`/`attr.gid` only apply when creating a new file.
+                // If the requested chown isn't allowed, don't call `create_new`
+                // (which would leave an orphaned file on disk).
+                if let Err(error) = self.check_create_chown(&dir, file::Type::Regular, &attr, cred)
+                {
+                    match Self::metadata(&child_path) {
+                        // Already exists: UNCHECKED ignores uid/gid and only honors `size`.
+                        Ok(_) => (set_attr::NewAttr { size: attr.size, ..DEFAULT_SET_ATTR }, false),
+                        // Doesn't exist: would have to create it, so reject the disallowed chown.
+                        Err(vfs::Error::NoEntry) => {
+                            return Err(create::Fail { error, wcc_data: dir.wcc_data() });
+                        }
+                        Err(meta_err) => {
+                            return Err(create::Fail { error: meta_err, wcc_data: dir.wcc_data() });
+                        }
                     }
-                    Err(error) => {
-                        return Err(create::Fail {
-                            error: Self::io_error_to_vfs(&error),
-                            wcc_data: dir.wcc_data(),
-                        });
+                } else {
+                    // Use O_CREAT | O_EXCL (.create_new) rather than O_CREAT (.create)
+                    // so an existing object is never opened or followed: it may be a
+                    // symlink (including a dangling one or one pointing outside the
+                    // export), a FIFO, or a device node.
+                    match OpenOptions::new().write(true).create_new(true).open(&child_path).await {
+                        Ok(_) => (attr, true),
+                        Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            // In nfsd, for an existing object, UNCHECKED only honors truncation (`size`)
+                            (set_attr::NewAttr { size: attr.size, ..DEFAULT_SET_ATTR }, false)
+                        }
+                        Err(error) => {
+                            return Err(create::Fail {
+                                error: Self::io_error_to_vfs(&error),
+                                wcc_data: dir.wcc_data(),
+                            });
+                        }
                     }
                 }
             }
             create::How::Guarded(attr) => {
+                if let Err(error) = self.check_create_chown(&dir, file::Type::Regular, &attr, cred)
+                {
+                    return Err(create::Fail { error, wcc_data: dir.wcc_data() });
+                }
                 if let Err(error) =
                     OpenOptions::new().write(true).create_new(true).open(&child_path).await
                 {
@@ -83,14 +105,13 @@ impl create::Create for MirrorFS {
 
         if created {
             let mut apply_attr = apply_attr;
-            if apply_attr.mode.is_some() {
-                let default_gid = Self::new_object_owner(&self.credentials(cred), &dir.meta).1;
-                self.strip_sgid_for_non_dir(cred, default_gid, &mut apply_attr);
-            }
+            let default_gid = Self::new_object_owner(&self.credentials(cred), &dir.meta).1;
+            self.strip_sgid_for_non_dir(cred, default_gid, &mut apply_attr);
+
             if let Err(error) = self.chown_to_caller(&dir.meta, &child_path, cred) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
-            if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
+            if let Err(error) = Self::apply_set_attr(&child_path, &apply_attr) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
         } else if apply_attr.size.is_some() {
@@ -112,7 +133,7 @@ impl create::Create for MirrorFS {
             if let Err(error) = self.check_access(cred, &meta, Access::Modify) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
-            if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
+            if let Err(error) = Self::apply_set_attr(&child_path, &apply_attr) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
             if let Err(error) = self.kill_suid(&child_path, cred) {

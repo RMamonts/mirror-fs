@@ -1,5 +1,5 @@
 use nfs_mamont::auth::Credential;
-use nfs_mamont::vfs::{self, mk_node};
+use nfs_mamont::vfs::{self, file, mk_node};
 
 use crate::auth;
 use crate::fs::MODE_FULL_MASK;
@@ -23,16 +23,23 @@ impl mk_node::MkNode for MirrorFS {
             .await
             .map_err(|err| mk_node::Fail { error: err.error, dir_wcc: err.wcc })?;
 
-        let (kind, attr, device) = match args.what {
-            mk_node::What::Char(attr, device) => (libc::S_IFCHR, attr, Some(device)),
-            mk_node::What::Block(attr, device) => (libc::S_IFBLK, attr, Some(device)),
-            mk_node::What::Socket(attr) => (libc::S_IFSOCK, attr, None),
-            mk_node::What::Fifo(attr) => (libc::S_IFIFO, attr, None),
+        let (kind, file_type, attr, device) = match args.what {
+            mk_node::What::Char(attr, device) => {
+                (libc::S_IFCHR, file::Type::CharacterDevice, attr, Some(device))
+            }
+            mk_node::What::Block(attr, device) => {
+                (libc::S_IFBLK, file::Type::BlockDevice, attr, Some(device))
+            }
+            mk_node::What::Socket(attr) => (libc::S_IFSOCK, file::Type::Socket, attr, None),
+            mk_node::What::Fifo(attr) => (libc::S_IFIFO, file::Type::Fifo, attr, None),
         };
 
         // Device nodes need `CAP_MKNOD`, which only a privileged caller has.
         if device.is_some() && !self.credentials(cred).privileged {
             return Err(mk_node::Fail { error: vfs::Error::Permission, dir_wcc: dir.wcc_data() });
+        }
+        if let Err(error) = self.check_create_chown(&dir, file_type, &attr, cred) {
+            return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() });
         }
         let node_path = dir.child_path(&args.object.name);
 
@@ -40,11 +47,11 @@ impl mk_node::MkNode for MirrorFS {
             Ok(path) => path,
             Err(error) => return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() }),
         };
+
         let mut attr = attr;
-        if attr.mode.is_some() {
-            let default_gid = Self::new_object_owner(&self.credentials(cred), &dir.meta).1;
-            self.strip_sgid_for_non_dir(cred, default_gid, &mut attr);
-        }
+        let default_gid = Self::new_object_owner(&self.credentials(cred), &dir.meta).1;
+        self.strip_sgid_for_non_dir(cred, default_gid, &mut attr);
+
         let dev = device.map_or(0, |device| libc::makedev(device.major, device.minor));
         let mode = kind | (attr.mode.unwrap_or(0o644) & MODE_FULL_MASK);
         // SAFETY: `c_path` is a valid NUL-terminated path.
@@ -57,7 +64,7 @@ impl mk_node::MkNode for MirrorFS {
         if let Err(error) = self.chown_to_caller(&dir.meta, &node_path, cred) {
             return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() });
         }
-        if let Err(error) = self.apply_set_attr(&node_path, &attr, cred) {
+        if let Err(error) = Self::apply_set_attr(&node_path, &attr) {
             return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() });
         }
 

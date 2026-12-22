@@ -49,7 +49,7 @@ impl set_attr::SetAttr for MirrorFS {
             }
         }
 
-        if let Err(error) = self.apply_set_attr(&path, &new_attr, cred) {
+        if let Err(error) = Self::apply_set_attr(&path, &new_attr) {
             return Err(set_attr::Fail { error, wcc_data: self.wcc_data(&path, before) });
         }
         // An explicitly requested mode wins over dropping set-user/group-ID.

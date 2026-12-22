@@ -297,6 +297,29 @@ impl MirrorFS {
         }
     }
 
+    /// Checks whether `cred` is allowed to set `new_attr.uid`/`new_attr.gid` on
+    /// a newly created object of type `file_type` in `dir`, before creating it
+    /// on disk.
+    fn check_create_chown(
+        &self,
+        dir: &DirContext<'_>,
+        file_type: file::Type,
+        new_attr: &set_attr::NewAttr,
+        cred: &Credential,
+    ) -> Result<(), vfs::Error> {
+        if new_attr.uid.is_none() && new_attr.gid.is_none() {
+            return Ok(());
+        }
+        let creds = self.credentials(cred);
+        let (uid, gid) = Self::new_object_owner(&creds, &dir.meta);
+        let prospective = file::Attr { file_type, uid, gid, ..dir.attr };
+        if self.authorizer.chown_allows(&creds, &prospective, new_attr.uid, new_attr.gid) {
+            Ok(())
+        } else {
+            Err(vfs::Error::Permission)
+        }
+    }
+
     /// Sets ownership of an object freshly created in a directory with
     /// metadata `parent_meta` so that it reflects the NFS client's credentials
     /// rather than the server process identity (see [`Self::new_object_owner`]).
@@ -575,24 +598,11 @@ impl MirrorFS {
         stored_sec == expected_sec && stored_nsec == expected_nsec
     }
 
-    fn apply_set_attr(
-        &self,
-        path: &Path,
-        new_attr: &set_attr::NewAttr,
-        cred: &Credential,
-    ) -> Result<(), vfs::Error> {
+    /// Applies already-authorized attribute changes from `new_attr` to `path`.
+    fn apply_set_attr(path: &Path, new_attr: &set_attr::NewAttr) -> Result<(), vfs::Error> {
         // Ownership goes first: on a non-directory the kernel clears
         // set-user/group-ID on chown, and an explicitly requested mode must win.
         if new_attr.uid.is_some() || new_attr.gid.is_some() {
-            let attr = self.attr_from_metadata(&Self::metadata(path)?);
-            if !self.authorizer.chown_allows(
-                &self.credentials(cred),
-                &attr,
-                new_attr.uid,
-                new_attr.gid,
-            ) {
-                return Err(vfs::Error::Permission);
-            }
             Self::lchown(path, new_attr.uid, new_attr.gid)?;
         }
 
