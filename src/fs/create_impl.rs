@@ -87,7 +87,7 @@ impl create::Create for MirrorFS {
                 let default_gid = Self::new_object_owner(&self.credentials(cred), &dir.meta).1;
                 self.strip_sgid_for_non_dir(cred, default_gid, &mut apply_attr);
             }
-            if let Err(error) = self.chown_to_caller(&dir.path, &child_path, cred) {
+            if let Err(error) = self.chown_to_caller(&dir.meta, &child_path, cred) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
             if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {

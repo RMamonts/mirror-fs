@@ -297,21 +297,20 @@ impl MirrorFS {
         }
     }
 
-    /// Sets ownership of an object freshly created in `parent` so that it
-    /// reflects the NFS client's credentials rather than the server process
-    /// identity (see [`Self::new_object_owner`]).
+    /// Sets ownership of an object freshly created in a directory with
+    /// metadata `parent_meta` so that it reflects the NFS client's credentials
+    /// rather than the server process identity (see [`Self::new_object_owner`]).
     ///
     /// When mirror-fs itself runs unprivileged it cannot give files away; the
     /// object then stays owned by the server user instead of failing the create.
     fn chown_to_caller(
         &self,
-        parent: &Path,
+        parent_meta: &Metadata,
         path: &Path,
         caller: &Credential,
     ) -> Result<(), vfs::Error> {
         let creds = self.credentials(caller);
-        let parent_meta = Self::metadata(parent)?;
-        let (uid, gid) = Self::new_object_owner(&creds, &parent_meta);
+        let (uid, gid) = Self::new_object_owner(&creds, parent_meta);
         match Self::lchown(path, Some(uid), Some(gid)) {
             // Unprivileged servers get EPERM on the host and EINVAL for unmapped
             // uids/gids inside a user namespace.

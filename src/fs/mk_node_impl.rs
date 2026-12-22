@@ -54,7 +54,7 @@ impl mk_node::MkNode for MirrorFS {
                 dir_wcc: dir.wcc_data(),
             });
         }
-        if let Err(error) = self.chown_to_caller(&dir.path, &node_path, cred) {
+        if let Err(error) = self.chown_to_caller(&dir.meta, &node_path, cred) {
             return Err(mk_node::Fail { error, dir_wcc: dir.wcc_data() });
         }
         if let Err(error) = self.apply_set_attr(&node_path, &attr, cred) {
