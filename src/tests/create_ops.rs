@@ -605,7 +605,7 @@ async fn unchecked_create_on_existing_file_checks_write_and_drops_suid() {
         "non-owner unchecked create truncating 0644 file must fail",
     );
     assert_eq!(fail.error, vfs::Error::Access);
-    assert_eq!(stdfs::metadata(&victim).unwrap().permissions().mode() & 0o7777, 0o644);
+    assert_eq!(stdfs::metadata(&victim).unwrap().permissions().mode() & MODE_FULL_MASK, 0o644);
     assert_eq!(stdfs::read(&victim).unwrap(), b"secret");
 
     // Without size, UNCHECKED create succeeds without changing mode, owner, or contents.
@@ -626,7 +626,7 @@ async fn unchecked_create_on_existing_file_checks_write_and_drops_suid() {
         "non-owner unchecked create without size should leave existing file untouched",
     );
     let meta = stdfs::metadata(&victim).unwrap();
-    assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+    assert_eq!(meta.permissions().mode() & MODE_FULL_MASK, 0o644);
     assert_eq!(meta.uid(), owner_uid);
     assert_eq!(stdfs::read(&victim).unwrap(), b"secret");
 
@@ -644,7 +644,7 @@ async fn unchecked_create_on_existing_file_checks_write_and_drops_suid() {
         .await,
         "non-owner unchecked create truncating 06777 file should succeed",
     );
-    assert_eq!(stdfs::metadata(&victim).unwrap().permissions().mode() & 0o7777, 0o0777);
+    assert_eq!(stdfs::metadata(&victim).unwrap().permissions().mode() & MODE_FULL_MASK, 0o0777);
     assert_eq!(stdfs::read(&victim).unwrap(), b"s");
 
     // Truncating via UNCHECKED create on a symlink must fail without touching the target.

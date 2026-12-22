@@ -42,8 +42,8 @@ impl mk_dir::MkDir for MirrorFS {
         // set-group-ID bit; keep it when applying the requested mode, which would otherwise clear it.
         let mut new_attr = args.attr;
         if let Some(mode) = new_attr.mode {
-            if dir.meta.mode() & 0o2000 != 0 {
-                new_attr.mode = Some(mode | 0o2000);
+            if dir.meta.mode() & libc::S_ISGID != 0 {
+                new_attr.mode = Some(mode | libc::S_ISGID);
             }
         }
         if let Err(error) = Self::apply_set_attr(&child_path, &new_attr) {

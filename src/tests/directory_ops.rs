@@ -19,6 +19,8 @@ use nfs_mamont::vfs::rename;
 use nfs_mamont::vfs::rm_dir;
 use nfs_mamont::vfs::symlink;
 
+use crate::fs::MODE_FULL_MASK;
+
 use super::helpers::{
     assert_wcc_present, create_dir, create_symlink, cred, default_new_attr, dir_op, expect_err,
     expect_ok, file_path, name, sized_attr, write_file, TestContext,
@@ -846,7 +848,8 @@ async fn create_strips_sgid_in_setgid_dir_for_non_member() {
         "guarded create in setgid dir should succeed",
     );
     assert_eq!(
-        stdfs::metadata(sgid_dir.join("guarded-exec")).unwrap().permissions().mode() & 0o7777,
+        stdfs::metadata(sgid_dir.join("guarded-exec")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
         0o0755
     );
 
@@ -863,7 +866,8 @@ async fn create_strips_sgid_in_setgid_dir_for_non_member() {
         "unchecked create in setgid dir should succeed",
     );
     assert_eq!(
-        stdfs::metadata(sgid_dir.join("unchecked-noexec")).unwrap().permissions().mode() & 0o7777,
+        stdfs::metadata(sgid_dir.join("unchecked-noexec")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
         0o0640
     );
 
@@ -881,7 +885,7 @@ async fn create_strips_sgid_in_setgid_dir_for_non_member() {
         "mk_dir in setgid dir should succeed",
     );
     assert_eq!(
-        stdfs::metadata(sgid_dir.join("subdir")).unwrap().permissions().mode() & 0o7777,
+        stdfs::metadata(sgid_dir.join("subdir")).unwrap().permissions().mode() & MODE_FULL_MASK,
         0o2755
     );
 
@@ -899,7 +903,8 @@ async fn create_strips_sgid_in_setgid_dir_for_non_member() {
         "guarded create by group member should succeed",
     );
     assert_eq!(
-        stdfs::metadata(sgid_dir.join("member-file")).unwrap().permissions().mode() & 0o7777,
+        stdfs::metadata(sgid_dir.join("member-file")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
         0o2755
     );
 
@@ -917,7 +922,7 @@ async fn create_strips_sgid_in_setgid_dir_for_non_member() {
         "guarded create by privileged caller should succeed",
     );
     assert_eq!(
-        stdfs::metadata(sgid_dir.join("root-file")).unwrap().permissions().mode() & 0o7777,
+        stdfs::metadata(sgid_dir.join("root-file")).unwrap().permissions().mode() & MODE_FULL_MASK,
         0o2755
     );
 
@@ -935,7 +940,8 @@ async fn create_strips_sgid_in_setgid_dir_for_non_member() {
         "guarded create in non-setgid dir should succeed",
     );
     assert_eq!(
-        stdfs::metadata(plain_dir.join("plain-file")).unwrap().permissions().mode() & 0o7777,
+        stdfs::metadata(plain_dir.join("plain-file")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
         0o2755
     );
 }

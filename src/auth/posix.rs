@@ -19,6 +19,7 @@ const ANON_GID: u32 = 65534;
 const MODE_READ: u32 = 0b100;
 const MODE_WRITE: u32 = 0b010;
 const MODE_EXEC: u32 = 0b001;
+const MODE_ANY_EXEC: u32 = libc::S_IXUSR | libc::S_IXGRP | libc::S_IXOTH;
 
 /// POSIX authorization policy over rwx mode bits and the sticky bit.
 #[derive(Debug)]
@@ -149,7 +150,7 @@ fn mode_allows(cred: &Credentials, attr: &file::Attr, required: u32) -> bool {
 fn privileged_mode_allows(attr: &file::Attr, required: u32) -> bool {
     (required & MODE_EXEC) == 0
         || matches!(attr.file_type, file::Type::Directory)
-        || (attr.mode & 0o111) != 0
+        || (attr.mode & MODE_ANY_EXEC) != 0
 }
 
 /// Sticky-bit (`S_ISVTX`) ownership check for unlink/rmdir/rename.
@@ -157,7 +158,7 @@ fn privileged_mode_allows(attr: &file::Attr, required: u32) -> bool {
 /// Allowed when the sticky bit is unset, the caller is privileged, owns the
 /// parent directory, or owns the victim.
 fn sticky_allows(cred: &Credentials, parent: &file::Attr, victim_uid: u32) -> bool {
-    (parent.mode & 0o1000) == 0
+    (parent.mode & libc::S_ISVTX) == 0
         || cred.privileged
         || cred.uid == parent.uid
         || cred.uid == victim_uid
@@ -183,7 +184,7 @@ fn chmod_mode(cred: &Credentials, gid: u32, mode: u32) -> u32 {
     if cred.privileged || in_group(cred, gid) {
         mode
     } else {
-        mode & !0o2000
+        mode & !libc::S_ISGID
     }
 }
 
@@ -193,9 +194,9 @@ fn mode_after_write(cred: &Credentials, attr: &file::Attr) -> u32 {
     if cred.privileged || !matches!(attr.file_type, file::Type::Regular) {
         return attr.mode;
     }
-    let mut mode = attr.mode & !0o4000;
-    if (mode & 0o010) != 0 || !in_group(cred, attr.gid) {
-        mode &= !0o2000;
+    let mut mode = attr.mode & !libc::S_ISUID;
+    if (mode & libc::S_IXGRP) != 0 || !in_group(cred, attr.gid) {
+        mode &= !libc::S_ISGID;
     }
     mode
 }

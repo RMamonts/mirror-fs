@@ -277,7 +277,7 @@ impl MirrorFS {
     /// metadata `parent`: the caller's uid, and the caller's gid unless the
     /// parent is set-group-ID, in which case the group is inherited from it.
     pub(crate) fn new_object_owner(caller: &auth::Credentials, parent: &Metadata) -> (u32, u32) {
-        let gid = if parent.mode() & 0o2000 != 0 { parent.gid() } else { caller.gid };
+        let gid = if parent.mode() & libc::S_ISGID != 0 { parent.gid() } else { caller.gid };
         (caller.uid, gid)
     }
 
