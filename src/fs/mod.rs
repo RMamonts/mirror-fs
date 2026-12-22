@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -324,19 +324,34 @@ impl MirrorFS {
         }
     }
 
-    /// Drops set-user/group-ID from `path` (with attributes `attr` from before
-    /// the change) after the caller wrote to or truncated it.
-    fn kill_suid(
-        &self,
-        path: &Path,
-        attr: &file::Attr,
-        cred: &Credential,
-    ) -> Result<(), vfs::Error> {
-        let mode = self.authorizer.mode_after_write(&self.credentials(cred), attr);
+    /// Drops set-user/group-ID from `path` after the caller truncated it,
+    /// reading current metadata so earlier attribute changes (e.g. `chown`) are
+    /// reflected.
+    fn kill_suid(&self, path: &Path, cred: &Credential) -> Result<(), vfs::Error> {
+        let meta = Self::metadata(path)?;
+        let attr = self.attr_from_metadata(&meta);
+        let mode = self.authorizer.mode_after_write(&self.credentials(cred), &attr);
         if mode == attr.mode {
             return Ok(());
         }
         Self::chmod(path, mode)
+    }
+
+    /// Drops set-user/group-ID on an already-open regular `file` after a write using already open FD
+    async fn kill_suid_file(
+        &self,
+        file: &tokio::fs::File,
+        cred: &Credential,
+    ) -> Result<(), vfs::Error> {
+        let meta = file.metadata().await.map_err(|error| Self::io_error_to_vfs(&error))?;
+        let attr = self.attr_from_metadata(&meta);
+        let mode = self.authorizer.mode_after_write(&self.credentials(cred), &attr);
+        if mode == attr.mode {
+            return Ok(());
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(mode & MODE_FULL_MASK))
+            .await
+            .map_err(|error| Self::io_error_to_vfs(&error))
     }
 
     async fn remove_cached_path(&self, path: &Path) {

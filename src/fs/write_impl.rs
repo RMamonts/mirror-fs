@@ -32,9 +32,8 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
 
         let before_meta = std::fs::symlink_metadata(&path).ok();
         let before = before_meta.as_ref().map(Self::wcc_attr_from_metadata);
-        let before_attr = before_meta.as_ref().map(|meta| self.attr_from_metadata(meta));
-        if let Some(attr) = &before_attr {
-            if let Err(error) = Self::validate_regular(attr) {
+        if let Some(attr) = before_meta.as_ref().map(|meta| self.attr_from_metadata(meta)) {
+            if let Err(error) = Self::validate_regular(&attr) {
                 return Err(write::Fail { error, wcc_data: self.wcc_data(&path, before) });
             }
         }
@@ -75,10 +74,8 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
                 });
             }
         };
-        if let Some(attr) = &before_attr {
-            if let Err(error) = self.kill_suid(&path, attr, cred) {
-                return Err(write::Fail { error, wcc_data: self.wcc_data(&path, before) });
-            }
+        if let Err(error) = self.kill_suid_file(&file, cred).await {
+            return Err(write::Fail { error, wcc_data: self.wcc_data(&path, before) });
         }
 
         let sync_result = match args.stable {

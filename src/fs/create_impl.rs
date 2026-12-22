@@ -112,11 +112,10 @@ impl create::Create for MirrorFS {
             if let Err(error) = self.check_access(cred, &meta, Access::Modify) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
-            let current_attr = self.attr_from_metadata(&meta);
             if let Err(error) = self.apply_set_attr(&child_path, &apply_attr, cred) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
-            if let Err(error) = self.kill_suid(&child_path, &current_attr, cred) {
+            if let Err(error) = self.kill_suid(&child_path, cred) {
                 return Err(create::Fail { error, wcc_data: dir.wcc_data() });
             }
         }
