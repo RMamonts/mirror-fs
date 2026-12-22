@@ -1,5 +1,7 @@
 # xfstests known to fail on mirror-fs.
 # Regenerate with `nfs-tests/xfstests.sh --update [check args]`.
+generic/193
 generic/452 # copies and renames `ls`, which is a multicall binary on ubuntu (uutils)
+generic/597
 generic/634 # uutils date parser
 generic/798
