@@ -64,12 +64,12 @@ impl set_attr::SetAttr for MirrorFS {
 }
 
 impl MirrorFS {
-    /// Permission checks for SETATTR, split by attribute:
-    /// changing the mode or setting explicit times needs ownership (`EPERM`),
-    /// changing the size needs write permission (`EACCES`), and setting times to
-    /// the server's clock needs either. Ownership changes are checked by
-    /// [`MirrorFS::apply_set_attr`]. Drops `S_ISGID` from the new mode when the
-    /// policy says so.
+    /// Permission and type checks for SETATTR, split by attribute:
+    /// changing ownership, mode, or explicit times needs ownership (`EPERM`),
+    /// changing size requires a regular file (`EISDIR`/`EINVAL`) and write
+    /// permission (`EACCES`), and setting times to the server's clock needs
+    /// either ownership or write permission. Drops `S_ISGID` from the new mode
+    /// when the policy says so.
     fn check_set_attr(
         &self,
         attr: &file::Attr,
@@ -83,10 +83,26 @@ impl MirrorFS {
         let explicit_time = times.iter().any(|t| matches!(t, set_attr::SetTime::ToClient(_)));
         let server_time = times.iter().any(|t| matches!(t, set_attr::SetTime::ToServer));
 
+        if (new_attr.uid.is_some() || new_attr.gid.is_some())
+            && !self.authorizer.chown_allows(&creds, attr, new_attr.uid, new_attr.gid)
+        {
+            return Err(vfs::Error::Permission);
+        }
         if (new_attr.mode.is_some() || explicit_time) && !owner {
             return Err(vfs::Error::Permission);
         }
-        if (new_attr.size.is_some() || server_time && !owner) && !writable {
+        if new_attr.size.is_some() {
+            if matches!(attr.file_type, file::Type::Directory) {
+                return Err(vfs::Error::IsDir);
+            }
+            if !matches!(attr.file_type, file::Type::Regular) {
+                return Err(vfs::Error::InvalidArgument);
+            }
+            if !writable {
+                return Err(vfs::Error::Access);
+            }
+        }
+        if server_time && !owner && !writable {
             return Err(vfs::Error::Access);
         }
         if let Some(mode) = new_attr.mode {
