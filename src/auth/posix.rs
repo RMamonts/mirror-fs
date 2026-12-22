@@ -125,7 +125,7 @@ fn resolve_credential(cred: &Credential, root_squash: bool) -> Credentials {
 fn select_class_bits(cred: &Credentials, attr: &file::Attr) -> u32 {
     if cred.uid == attr.uid {
         (attr.mode >> 6) & 0b111
-    } else if cred.gid == attr.gid || cred.groups.contains(&attr.gid) {
+    } else if in_group(cred, attr.gid) {
         (attr.mode >> 3) & 0b111
     } else {
         attr.mode & 0b111
