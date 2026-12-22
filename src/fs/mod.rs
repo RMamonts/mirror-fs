@@ -313,7 +313,13 @@ impl MirrorFS {
         let parent_meta = Self::metadata(parent)?;
         let (uid, gid) = Self::new_object_owner(&creds, &parent_meta);
         match Self::lchown(path, Some(uid), Some(gid)) {
-            Err(vfs::Error::Permission) if !Self::server_is_privileged() => Ok(()),
+            // Unprivileged servers get EPERM on the host and EINVAL for unmapped
+            // uids/gids inside a user namespace.
+            Err(vfs::Error::Permission | vfs::Error::InvalidArgument)
+                if !Self::server_is_privileged() =>
+            {
+                Ok(())
+            }
             result => result,
         }
     }
