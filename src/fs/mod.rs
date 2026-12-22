@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -336,8 +336,7 @@ impl MirrorFS {
         if mode == attr.mode {
             return Ok(());
         }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))
-            .map_err(|error| Self::io_error_to_vfs(&error))
+        Self::chmod(path, mode)
     }
 
     async fn remove_cached_path(&self, path: &Path) {
