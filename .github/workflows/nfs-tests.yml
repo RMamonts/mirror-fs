@@ -131,9 +131,13 @@ jobs:
 
       # Build and runtime dependencies from nfs-tests/xfstests/README, plus
       # xfslibs-dev (headers), acct (accton) and nfs-common.
+      # Switch Ubuntu 26.04 from uutils to GNU coreutils: xfstests expects GNU error formatting/date parsing and standalone `ls`.
       - name: Install system packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get update
+          sudo apt-get install -y --allow-remove-essential coreutils-from-gnu coreutils-from-uutils-
           sudo apt-get install -y acl attr automake bc dbench dump e2fsprogs fio gawk \
             gcc indent libacl1-dev libaio-dev libcap-dev libgdbm-dev libtool \
             libtool-bin liburing-dev libuuid1 lvm2 make psmisc python3 quota sed \
