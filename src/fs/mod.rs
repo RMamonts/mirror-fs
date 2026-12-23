@@ -2,7 +2,7 @@ use std::ffi::CString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -55,11 +55,10 @@ const DEFAULT_SET_ATTR: set_attr::NewAttr = set_attr::NewAttr {
 };
 const MAX_NANOS_IN_SEC: u32 = 999_999_999;
 /// Read/write/execute bits for owner, group, and other
-pub(crate) const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IRWXO;
+pub const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IRWXO;
 
 /// [`MODE_RWX_MASK`] plus setuid, setgid, and sticky bits
-pub(crate) const MODE_FULL_MASK: u32 =
-    MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
+pub const MODE_FULL_MASK: u32 = MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
 
 /// Monotonic per-instance tag mixed into reported `fs_id` values so separate
 /// exports on the same host filesystem remain distinct to NFS clients.
@@ -158,6 +157,22 @@ impl MirrorFS {
         self.authorizer.map_credentials(cred)
     }
 
+    /// Checks that the resolved caller holds the `access` intent on the object
+    /// described by `meta`, returning [`vfs::Error::Access`] if disallowed.
+    fn check_access(
+        &self,
+        cred: &Credential,
+        meta: &Metadata,
+        access: auth::Access,
+    ) -> Result<(), vfs::Error> {
+        let attr = self.attr_from_metadata(meta);
+        if self.authorizer.allows(&self.credentials(cred), &attr, access) {
+            Ok(())
+        } else {
+            Err(vfs::Error::Access)
+        }
+    }
+
     /// Verifies that the resolved caller holds the `access` intent on the
     /// object at `handle`, delegating the decision to the configured
     /// [`auth::Authorizer`].
@@ -177,12 +192,7 @@ impl MirrorFS {
     ) -> Result<(), vfs::Error> {
         let path = self.path_for_handle(handle).await?;
         let meta = Self::metadata(&path)?;
-        let attr = self.attr_from_metadata(&meta);
-        if self.authorizer.allows(&self.credentials(cred), &attr, access) {
-            Ok(())
-        } else {
-            Err(vfs::Error::Access)
-        }
+        self.check_access(cred, &meta, access)
     }
 
     /// Requires [`auth::Access::Read`]: read file data or list a directory.
@@ -247,6 +257,122 @@ impl MirrorFS {
         } else {
             Err(vfs::Error::Permission)
         }
+    }
+
+    /// Changes ownership of `path` without following a final symlink
+    /// (NFS operations name the object itself, not its target).
+    fn lchown(path: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<(), vfs::Error> {
+        std::os::unix::fs::lchown(path, uid, gid).map_err(|error| Self::io_error_to_vfs(&error))
+    }
+
+    /// Whether the server process can act as the superuser on the backing
+    /// file system (needed to give objects away or create device nodes).
+    fn server_is_privileged() -> bool {
+        // SAFETY: geteuid(2) has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// Owner and group for an object created by `caller` in a directory with
+    /// metadata `parent`: the caller's uid, and the caller's gid unless the
+    /// parent is set-group-ID, in which case the group is inherited from it.
+    pub fn new_object_owner(caller: &auth::Credentials, parent: &Metadata) -> (u32, u32) {
+        let gid = if parent.mode() & libc::S_ISGID != 0 { parent.gid() } else { caller.gid };
+        (caller.uid, gid)
+    }
+
+    /// Strips `S_ISGID` from `new_attr.mode` for a non-directory whose
+    /// effective group (`new_attr.gid`, or `default_gid` otherwise) is outside
+    /// the unprivileged caller's groups.
+    fn strip_sgid_for_non_dir(
+        &self,
+        cred: &Credential,
+        default_gid: u32,
+        new_attr: &mut set_attr::NewAttr,
+    ) {
+        if let Some(mode) = new_attr.mode {
+            let creds = self.credentials(cred);
+            let gid = new_attr.gid.unwrap_or(default_gid);
+            new_attr.mode = Some(self.authorizer.chmod_mode(&creds, gid, mode));
+        }
+    }
+
+    /// Checks whether `cred` is allowed to set `new_attr.uid`/`new_attr.gid` on
+    /// a newly created object of type `file_type` in `dir`, before creating it
+    /// on disk.
+    fn check_create_chown(
+        &self,
+        dir: &DirContext<'_>,
+        file_type: file::Type,
+        new_attr: &set_attr::NewAttr,
+        cred: &Credential,
+    ) -> Result<(), vfs::Error> {
+        if new_attr.uid.is_none() && new_attr.gid.is_none() {
+            return Ok(());
+        }
+        let creds = self.credentials(cred);
+        let (uid, gid) = Self::new_object_owner(&creds, &dir.meta);
+        let prospective = file::Attr { file_type, uid, gid, ..dir.attr };
+        if self.authorizer.chown_allows(&creds, &prospective, new_attr.uid, new_attr.gid) {
+            Ok(())
+        } else {
+            Err(vfs::Error::Permission)
+        }
+    }
+
+    /// Sets ownership of an object freshly created in a directory with
+    /// metadata `parent_meta` so that it reflects the NFS client's credentials
+    /// rather than the server process identity (see [`Self::new_object_owner`]).
+    ///
+    /// When mirror-fs itself runs unprivileged it cannot give files away; the
+    /// object then stays owned by the server user instead of failing the create.
+    fn chown_to_caller(
+        &self,
+        parent_meta: &Metadata,
+        path: &Path,
+        caller: &Credential,
+    ) -> Result<(), vfs::Error> {
+        let creds = self.credentials(caller);
+        let (uid, gid) = Self::new_object_owner(&creds, parent_meta);
+        match Self::lchown(path, Some(uid), Some(gid)) {
+            // Unprivileged servers get EPERM on the host and EINVAL for unmapped
+            // uids/gids inside a user namespace.
+            Err(vfs::Error::Permission | vfs::Error::InvalidArgument)
+                if !Self::server_is_privileged() =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Drops set-user/group-ID from `path` after the caller truncated it,
+    /// reading current metadata so earlier attribute changes (e.g. `chown`) are
+    /// reflected.
+    fn kill_suid(&self, path: &Path, cred: &Credential) -> Result<(), vfs::Error> {
+        let meta = Self::metadata(path)?;
+        let attr = self.attr_from_metadata(&meta);
+        let mode = self.authorizer.mode_after_write(&self.credentials(cred), &attr);
+        if mode == attr.mode {
+            return Ok(());
+        }
+        Self::chmod(path, mode)
+    }
+
+    /// Drops set-user/group-ID on an already-open regular `file` after a write using already open FD
+    async fn kill_suid_file(
+        &self,
+        file: &tokio::fs::File,
+        cred: &Credential,
+    ) -> Result<(), vfs::Error> {
+        let meta = file.metadata().await.map_err(|error| Self::io_error_to_vfs(&error))?;
+        let attr = self.attr_from_metadata(&meta);
+        let mode = self.authorizer.mode_after_write(&self.credentials(cred), &attr);
+        if mode == attr.mode {
+            return Ok(());
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(mode & MODE_FULL_MASK))
+            .await
+            .map_err(|error| Self::io_error_to_vfs(&error))
     }
 
     async fn remove_cached_path(&self, path: &Path) {
@@ -471,9 +597,12 @@ impl MirrorFS {
         stored_sec == expected_sec && stored_nsec == expected_nsec
     }
 
+    /// Applies already-authorized attribute changes from `new_attr` to `path`.
     fn apply_set_attr(path: &Path, new_attr: &set_attr::NewAttr) -> Result<(), vfs::Error> {
+        // Ownership goes first: on a non-directory the kernel clears
+        // set-user/group-ID on chown, and an explicitly requested mode must win.
         if new_attr.uid.is_some() || new_attr.gid.is_some() {
-            return Err(vfs::Error::InvalidArgument);
+            Self::lchown(path, new_attr.uid, new_attr.gid)?;
         }
 
         if let Some(mode) = new_attr.mode {

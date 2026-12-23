@@ -1,6 +1,3 @@
 # xfstests known to fail on mirror-fs.
 # Regenerate with `nfs-tests/xfstests.sh --update [check args]`.
-generic/597 # chown bugs, fix later
-generic/598 # chown
-generic/696 # setgid, fix later
 generic/798

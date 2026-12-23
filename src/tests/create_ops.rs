@@ -60,12 +60,13 @@ async fn create_supports_unchecked_guarded_and_exclusive() {
             &cred(),
         )
         .await,
-        "unchecked create should update existing file",
+        "unchecked create should truncate existing file",
     );
     assert!(unchecked_existing.file.is_some());
     let alpha_meta = stdfs::metadata(ctx.root_path().join("alpha.txt")).unwrap();
     assert_eq!(alpha_meta.len(), 2);
-    assert_eq!(alpha_meta.permissions().mode() & MODE_RWX_MASK, 0o600);
+    // Existing file's mode is preserved on UNCHECKED create (like POSIX O_CREAT).
+    assert_eq!(alpha_meta.permissions().mode() & MODE_RWX_MASK, 0o640);
 
     let guarded_fail = expect_err(
         create::Create::create(
@@ -564,4 +565,103 @@ async fn file_lifecycle_create_edit_read_and_remove() {
         "removed file handle should become stale",
     );
     assert_eq!(stale.error, vfs::Error::StaleFile);
+}
+
+#[tokio::test]
+async fn unchecked_create_on_existing_file_checks_write_and_drops_suid() {
+    let ctx = TestContext::new();
+    stdfs::set_permissions(ctx.root_path(), stdfs::Permissions::from_mode(0o1777)).unwrap();
+    let root = ctx.root_handle().await;
+
+    let victim = write_file(ctx.root_path(), "victim", b"secret");
+    stdfs::set_permissions(&victim, stdfs::Permissions::from_mode(0o644)).unwrap();
+
+    let owner_uid = stdfs::metadata(&victim).unwrap().uid();
+    let outsider_uid = if owner_uid == 54321 { 54322 } else { 54321 };
+    let outsider = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: outsider_uid,
+        gid: outsider_uid,
+        gids: Vec::new(),
+    });
+
+    // Non-owner cannot truncate a 0644 file via UNCHECKED create, nor change its mode/uid.
+    let fail = expect_err(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root.clone(), "victim"),
+                how: create::How::Unchecked(set_attr::NewAttr {
+                    mode: Some(0o4777),
+                    uid: Some(outsider_uid),
+                    size: Some(0),
+                    ..default_new_attr()
+                }),
+            },
+            &outsider,
+        )
+        .await,
+        "non-owner unchecked create truncating 0644 file must fail",
+    );
+    assert_eq!(fail.error, vfs::Error::Access);
+    assert_eq!(stdfs::metadata(&victim).unwrap().permissions().mode() & MODE_FULL_MASK, 0o644);
+    assert_eq!(stdfs::read(&victim).unwrap(), b"secret");
+
+    // Without size, UNCHECKED create succeeds without changing mode, owner, or contents.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root.clone(), "victim"),
+                how: create::How::Unchecked(set_attr::NewAttr {
+                    mode: Some(0o4777),
+                    uid: Some(outsider_uid),
+                    ..default_new_attr()
+                }),
+            },
+            &outsider,
+        )
+        .await,
+        "non-owner unchecked create without size should leave existing file untouched",
+    );
+    let meta = stdfs::metadata(&victim).unwrap();
+    assert_eq!(meta.permissions().mode() & MODE_FULL_MASK, 0o644);
+    assert_eq!(meta.uid(), owner_uid);
+    assert_eq!(stdfs::read(&victim).unwrap(), b"secret");
+
+    // Truncating a writable setuid/setgid file drops S_ISUID/S_ISGID and ignores requested mode.
+    stdfs::set_permissions(&victim, stdfs::Permissions::from_mode(0o6777)).unwrap();
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root.clone(), "victim"),
+                how: create::How::Unchecked(sized_attr(Some(0o4700), Some(1))),
+            },
+            &outsider,
+        )
+        .await,
+        "non-owner unchecked create truncating 06777 file should succeed",
+    );
+    assert_eq!(stdfs::metadata(&victim).unwrap().permissions().mode() & MODE_FULL_MASK, 0o0777);
+    assert_eq!(stdfs::read(&victim).unwrap(), b"s");
+
+    // Truncating via UNCHECKED create on a symlink must fail without touching the target.
+    let target = write_file(ctx.root_path(), "target", b"keep");
+    create_symlink(ctx.root_path(), target.to_str().unwrap(), "link");
+    let fail = expect_err(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(root, "link"),
+                how: create::How::Unchecked(sized_attr(None, Some(0))),
+            },
+            &outsider,
+        )
+        .await,
+        "unchecked create truncating a symlink must fail",
+    );
+    assert_eq!(fail.error, vfs::Error::InvalidArgument);
+    assert_eq!(stdfs::read(&target).unwrap(), b"keep");
 }

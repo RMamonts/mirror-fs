@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use nfs_mamont::auth::{AuthSysParams, Credential};
 use nfs_mamont::consts::nfsv3::NFS3_COOKIEVERFSIZE;
 use nfs_mamont::vfs;
 use nfs_mamont::vfs::access;
@@ -51,25 +52,35 @@ async fn access_respects_file_permissions() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
     let root = ctx.root_handle().await;
     let handle = ctx.lookup_handle(root, "readonly.txt").await;
+    let other = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: 54321,
+        gid: 54321,
+        gids: Vec::new(),
+    });
 
-    let result = expect_ok(
-        access::Access::access(
-            &ctx.fs,
-            access::Args {
-                file: handle,
-                mask: access::Mask::from_wire(
-                    access::Mask::READ | access::Mask::MODIFY | access::Mask::EXECUTE,
-                ),
-            },
-            &cred(),
-        )
-        .await,
-        "access should succeed on read-only file",
-    );
+    // Root may write a read-only file, but not execute one without any `x` bit.
+    for (caller, may_modify) in [(other, false), (cred(), true)] {
+        let result = expect_ok(
+            access::Access::access(
+                &ctx.fs,
+                access::Args {
+                    file: handle.clone(),
+                    mask: access::Mask::from_wire(
+                        access::Mask::READ | access::Mask::MODIFY | access::Mask::EXECUTE,
+                    ),
+                },
+                &caller,
+            )
+            .await,
+            "access should succeed on read-only file",
+        );
 
-    assert!(result.access.contains(access::Mask::READ));
-    assert!(!result.access.contains(access::Mask::MODIFY));
-    assert!(!result.access.contains(access::Mask::EXECUTE));
+        assert!(result.access.contains(access::Mask::READ));
+        assert_eq!(result.access.contains(access::Mask::MODIFY), may_modify);
+        assert!(!result.access.contains(access::Mask::EXECUTE));
+    }
 }
 
 #[tokio::test]

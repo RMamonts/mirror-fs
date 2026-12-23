@@ -63,6 +63,28 @@ pub trait Authorizer: std::fmt::Debug + Send + Sync {
     /// `parent` directory?
     fn sticky_allows(&self, cred: &Credentials, parent: &file::Attr, victim_uid: u32) -> bool;
 
+    /// May the caller change the owner to `uid` and/or the group to `gid`
+    /// (`None` leaves it unchanged) of the object described by `attr`?
+    fn chown_allows(
+        &self,
+        cred: &Credentials,
+        attr: &file::Attr,
+        uid: Option<u32>,
+        gid: Option<u32>,
+    ) -> bool;
+
+    /// May the caller act as the owner of the object described by `attr`
+    /// (change its mode, set its times to explicit values)?
+    fn owns(&self, cred: &Credentials, attr: &file::Attr) -> bool;
+
+    /// The mode actually applied when the caller changes the mode of an object
+    /// with group `gid` to `mode`.
+    fn chmod_mode(&self, cred: &Credentials, gid: u32, mode: u32) -> u32;
+
+    /// The mode the object described by `attr` must have after the caller
+    /// wrote to or truncated it (e.g. with set-user-ID dropped).
+    fn mode_after_write(&self, cred: &Credentials, attr: &file::Attr) -> u32;
+
     /// The advisory `ACCESS3` mask granted on `attr` among `requested`.
     fn access3(
         &self,

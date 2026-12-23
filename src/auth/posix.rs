@@ -19,6 +19,7 @@ const ANON_GID: u32 = 65534;
 const MODE_READ: u32 = 0b100;
 const MODE_WRITE: u32 = 0b010;
 const MODE_EXEC: u32 = 0b001;
+const MODE_ANY_EXEC: u32 = libc::S_IXUSR | libc::S_IXGRP | libc::S_IXOTH;
 
 /// POSIX authorization policy over rwx mode bits and the sticky bit.
 #[derive(Debug)]
@@ -41,6 +42,23 @@ impl Authorizer for PosixAuthorizer {
     }
 
     fn allows(&self, cred: &Credentials, attr: &file::Attr, access: Access) -> bool {
+        // Owner override (nfsd's `NFSD_MAY_OWNER_OVERRIDE`): the owner may always
+        // read and write the data of its own file. The client checked the mode
+        // when the file was opened, which may have been `open(O_CREAT, 0444)`, and
+        // the owner could chmod it anyway. ACCESS3 doesn't get the override.
+        if cred.uid == attr.uid
+            && !matches!(attr.file_type, file::Type::Directory)
+            && matches!(access, Access::Read | Access::Modify)
+        {
+            return true;
+        }
+        // nfsd allows read access to binaries even when mode 111
+        if access == Access::Read
+            && matches!(attr.file_type, file::Type::Regular)
+            && mode_allows(cred, attr, MODE_EXEC)
+        {
+            return true;
+        }
         let required = match access {
             Access::Read => MODE_READ,
             Access::Search => MODE_EXEC,
@@ -52,6 +70,28 @@ impl Authorizer for PosixAuthorizer {
 
     fn sticky_allows(&self, cred: &Credentials, parent: &file::Attr, victim_uid: u32) -> bool {
         sticky_allows(cred, parent, victim_uid)
+    }
+
+    fn chown_allows(
+        &self,
+        cred: &Credentials,
+        attr: &file::Attr,
+        uid: Option<u32>,
+        gid: Option<u32>,
+    ) -> bool {
+        chown_allows(cred, attr, uid, gid)
+    }
+
+    fn owns(&self, cred: &Credentials, attr: &file::Attr) -> bool {
+        cred.privileged || cred.uid == attr.uid
+    }
+
+    fn chmod_mode(&self, cred: &Credentials, gid: u32, mode: u32) -> u32 {
+        chmod_mode(cred, gid, mode)
+    }
+
+    fn mode_after_write(&self, cred: &Credentials, attr: &file::Attr) -> u32 {
+        mode_after_write(cred, attr)
     }
 
     fn access3(
@@ -86,7 +126,7 @@ fn resolve_credential(cred: &Credential, root_squash: bool) -> Credentials {
 fn select_class_bits(cred: &Credentials, attr: &file::Attr) -> u32 {
     if cred.uid == attr.uid {
         (attr.mode >> 6) & 0b111
-    } else if cred.gid == attr.gid || cred.groups.contains(&attr.gid) {
+    } else if in_group(cred, attr.gid) {
         (attr.mode >> 3) & 0b111
     } else {
         attr.mode & 0b111
@@ -104,16 +144,13 @@ fn mode_allows(cred: &Credentials, attr: &file::Attr, required: u32) -> bool {
     (select_class_bits(cred, attr) & required) == required
 }
 
-/// Privileged (un-squashed) root may act as any class, so it effectively holds
-/// the *union* of the owner, group and other bits: a right still grants nothing
-/// if no class sets that bit anywhere. Directory `X` (traversal) is always
-/// allowed; executing a regular file still requires a real execute bit.
+/// Privileged (un-squashed) root may read and write anything and search any
+/// directory, as with `CAP_DAC_OVERRIDE` locally; executing a non-directory
+/// still requires at least one execute bit.
 fn privileged_mode_allows(attr: &file::Attr, required: u32) -> bool {
-    if (required & MODE_EXEC) != 0 && matches!(attr.file_type, file::Type::Directory) {
-        return true;
-    }
-    let union = (attr.mode >> 6) | (attr.mode >> 3) | attr.mode;
-    (union & required) == required
+    (required & MODE_EXEC) == 0
+        || matches!(attr.file_type, file::Type::Directory)
+        || (attr.mode & MODE_ANY_EXEC) != 0
 }
 
 /// Sticky-bit (`S_ISVTX`) ownership check for unlink/rmdir/rename.
@@ -121,10 +158,51 @@ fn privileged_mode_allows(attr: &file::Attr, required: u32) -> bool {
 /// Allowed when the sticky bit is unset, the caller is privileged, owns the
 /// parent directory, or owns the victim.
 fn sticky_allows(cred: &Credentials, parent: &file::Attr, victim_uid: u32) -> bool {
-    (parent.mode & 0o1000) == 0
+    (parent.mode & libc::S_ISVTX) == 0
         || cred.privileged
         || cred.uid == parent.uid
         || cred.uid == victim_uid
+}
+
+/// Ownership-change check.
+///
+/// Privileged root may set any owner and group. Otherwise the caller must own
+/// the object, may only change the owner to itself, and may only change the
+/// group to the current one or to one of the caller's own groups.
+fn chown_allows(cred: &Credentials, attr: &file::Attr, uid: Option<u32>, gid: Option<u32>) -> bool {
+    if cred.privileged {
+        return true;
+    }
+    let owner = cred.uid == attr.uid;
+    let uid_ok = uid.map_or(true, |uid| owner && uid == attr.uid);
+    let gid_ok = gid.map_or(true, |gid| owner && (gid == attr.gid || in_group(cred, gid)));
+    uid_ok && gid_ok
+}
+
+/// Mode change check: an unprivileged caller who isn't a member of the object's group `gid` silently loses `S_ISGID`.
+fn chmod_mode(cred: &Credentials, gid: u32, mode: u32) -> u32 {
+    if cred.privileged || in_group(cred, gid) {
+        mode
+    } else {
+        mode & !libc::S_ISGID
+    }
+}
+
+/// Write/truncate check: an unprivileged writer of a regular file loses `S_ISUID`, and `S_ISGID`
+/// too if the file is group-executable or the writer isn't a member of its group.
+fn mode_after_write(cred: &Credentials, attr: &file::Attr) -> u32 {
+    if cred.privileged || !matches!(attr.file_type, file::Type::Regular) {
+        return attr.mode;
+    }
+    let mut mode = attr.mode & !libc::S_ISUID;
+    if (mode & libc::S_IXGRP) != 0 || !in_group(cred, attr.gid) {
+        mode &= !libc::S_ISGID;
+    }
+    mode
+}
+
+fn in_group(cred: &Credentials, gid: u32) -> bool {
+    cred.gid == gid || cred.groups.contains(&gid)
 }
 
 /// The advisory `ACCESS3` mask granted on `attr` among `requested`.

@@ -1,4 +1,5 @@
-use std::os::unix::fs::PermissionsExt;
+use std::fs as stdfs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use nfs_mamont::auth::{AuthSysParams, Credential};
 use nfs_mamont::consts::nfsv3::NFS3_COOKIEVERFSIZE;
@@ -18,9 +19,11 @@ use nfs_mamont::vfs::rename;
 use nfs_mamont::vfs::rm_dir;
 use nfs_mamont::vfs::symlink;
 
+use crate::fs::MODE_FULL_MASK;
+
 use super::helpers::{
     assert_wcc_present, create_dir, create_symlink, cred, default_new_attr, dir_op, expect_err,
-    expect_ok, file_path, name, write_file, TestContext,
+    expect_ok, file_path, name, sized_attr, write_file, TestContext,
 };
 
 #[tokio::test]
@@ -703,4 +706,242 @@ async fn dir_ops_reject_non_directory_and_symlink_dir_handles() {
     assert!(!outside.path().join("moved.txt").exists());
     assert!(ctx.root_path().join("real-dir/moveme.txt").exists());
     assert!(!ctx.root_path().join("real-dir/stolen.txt").exists());
+}
+
+#[tokio::test]
+async fn rename_directory_across_parents_requires_write_permission() {
+    let ctx = TestContext::new();
+    let src_dir_path = create_dir(ctx.root_path(), "src_dir");
+    let dst_dir_path = create_dir(ctx.root_path(), "dst_dir");
+    let child_dir_path = create_dir(ctx.root_path(), "src_dir/child");
+    let child_file_path = write_file(ctx.root_path(), "src_dir/readonly.txt", b"data");
+
+    std::fs::set_permissions(&src_dir_path, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(&dst_dir_path, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(&child_dir_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&child_file_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let owner_uid = std::fs::metadata(&child_dir_path).unwrap().uid();
+    let caller_uid = if owner_uid == 65534 { 65533 } else { 65534 };
+    let caller = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: caller_uid,
+        gid: caller_uid,
+        gids: Vec::new(),
+    });
+
+    let root = ctx.root_handle().await;
+    let src_dir = ctx.lookup_handle(root.clone(), "src_dir").await;
+    let dst_dir = ctx.lookup_handle(root, "dst_dir").await;
+
+    // Renaming within the same parent does not modify `..`, so it succeeds.
+    expect_ok(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir.clone(), "child"),
+                to: dir_op(src_dir.clone(), "child_renamed"),
+            },
+            &caller,
+        )
+        .await,
+        "same-parent rename of unwritable directory should succeed",
+    );
+    assert!(ctx.root_path().join("src_dir/child_renamed").is_dir());
+
+    // Reparenting an unwritable directory must fail with Access.
+    let fail = expect_err(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir.clone(), "child_renamed"),
+                to: dir_op(dst_dir.clone(), "child_moved"),
+            },
+            &caller,
+        )
+        .await,
+        "cross-parent rename of unwritable directory should fail",
+    );
+    assert_eq!(fail.error, vfs::Error::Access);
+    assert!(ctx.root_path().join("src_dir/child_renamed").is_dir());
+    assert!(!ctx.root_path().join("dst_dir/child_moved").exists());
+
+    // Once writable by the caller, cross-parent directory rename succeeds.
+    std::fs::set_permissions(
+        ctx.root_path().join("src_dir/child_renamed"),
+        std::fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    expect_ok(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir.clone(), "child_renamed"),
+                to: dir_op(dst_dir.clone(), "child_moved"),
+            },
+            &caller,
+        )
+        .await,
+        "cross-parent rename of writable directory should succeed",
+    );
+    assert!(ctx.root_path().join("dst_dir/child_moved").is_dir());
+
+    // Non-directory cross-parent rename does not require write permission on the file.
+    expect_ok(
+        rename::Rename::rename(
+            &ctx.fs,
+            rename::Args {
+                from: dir_op(src_dir, "readonly.txt"),
+                to: dir_op(dst_dir, "readonly.txt"),
+            },
+            &caller,
+        )
+        .await,
+        "cross-parent rename of unwritable regular file should succeed",
+    );
+    assert!(ctx.root_path().join("dst_dir/readonly.txt").is_file());
+}
+
+#[tokio::test]
+async fn create_strips_sgid_in_setgid_dir_for_non_member() {
+    let ctx = TestContext::new();
+    let root = ctx.root_handle().await;
+
+    let sgid_dir = create_dir(ctx.root_path(), "sgid");
+    stdfs::set_permissions(&sgid_dir, stdfs::Permissions::from_mode(0o2777)).unwrap();
+    let sgid_handle = ctx.lookup_handle(root.clone(), "sgid").await;
+    let dir_gid = stdfs::metadata(&sgid_dir).unwrap().gid();
+
+    let plain_dir = create_dir(ctx.root_path(), "plain");
+    stdfs::set_permissions(&plain_dir, stdfs::Permissions::from_mode(0o0777)).unwrap();
+    let plain_handle = ctx.lookup_handle(root, "plain").await;
+
+    let outside_gid = if dir_gid == 54321 { 54322 } else { 54321 };
+    let outsider = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: 54321,
+        gid: outside_gid,
+        gids: Vec::new(),
+    });
+    let member = Credential::Sys(AuthSysParams {
+        stamp: 0,
+        machine_name: "mirror-fs-tests".to_owned(),
+        uid: 54321,
+        gid: outside_gid,
+        gids: vec![dir_gid],
+    });
+
+    // Unprivileged caller outside the setgid directory's group loses S_ISGID
+    // on newly created regular files (Guarded and Unchecked).
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(sgid_handle.clone(), "guarded-exec"),
+                how: create::How::Guarded(sized_attr(Some(0o2755), None)),
+            },
+            &outsider,
+        )
+        .await,
+        "guarded create in setgid dir should succeed",
+    );
+    assert_eq!(
+        stdfs::metadata(sgid_dir.join("guarded-exec")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
+        0o0755
+    );
+
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(sgid_handle.clone(), "unchecked-noexec"),
+                how: create::How::Unchecked(sized_attr(Some(0o2640), None)),
+            },
+            &outsider,
+        )
+        .await,
+        "unchecked create in setgid dir should succeed",
+    );
+    assert_eq!(
+        stdfs::metadata(sgid_dir.join("unchecked-noexec")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
+        0o0640
+    );
+
+    // Subdirectories still inherit S_ISGID even for an outsider.
+    expect_ok(
+        mk_dir::MkDir::mk_dir(
+            &ctx.fs,
+            mk_dir::Args {
+                object: dir_op(sgid_handle.clone(), "subdir"),
+                attr: sized_attr(Some(0o755), None),
+            },
+            &outsider,
+        )
+        .await,
+        "mk_dir in setgid dir should succeed",
+    );
+    assert_eq!(
+        stdfs::metadata(sgid_dir.join("subdir")).unwrap().permissions().mode() & MODE_FULL_MASK,
+        0o2755
+    );
+
+    // Caller in the directory's group keeps S_ISGID.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(sgid_handle.clone(), "member-file"),
+                how: create::How::Guarded(sized_attr(Some(0o2755), None)),
+            },
+            &member,
+        )
+        .await,
+        "guarded create by group member should succeed",
+    );
+    assert_eq!(
+        stdfs::metadata(sgid_dir.join("member-file")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
+        0o2755
+    );
+
+    // Privileged caller keeps S_ISGID.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(sgid_handle, "root-file"),
+                how: create::How::Guarded(sized_attr(Some(0o2755), None)),
+            },
+            &cred(),
+        )
+        .await,
+        "guarded create by privileged caller should succeed",
+    );
+    assert_eq!(
+        stdfs::metadata(sgid_dir.join("root-file")).unwrap().permissions().mode() & MODE_FULL_MASK,
+        0o2755
+    );
+
+    // In a non-setgid directory the file gets the caller's own group, so S_ISGID is kept.
+    expect_ok(
+        create::Create::create(
+            &ctx.fs,
+            create::Args {
+                object: dir_op(plain_handle, "plain-file"),
+                how: create::How::Guarded(sized_attr(Some(0o2755), None)),
+            },
+            &outsider,
+        )
+        .await,
+        "guarded create in non-setgid dir should succeed",
+    );
+    assert_eq!(
+        stdfs::metadata(plain_dir.join("plain-file")).unwrap().permissions().mode()
+            & MODE_FULL_MASK,
+        0o2755
+    );
 }

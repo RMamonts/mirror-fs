@@ -74,6 +74,11 @@ impl<B: Buffer> write::Write<B> for MirrorFS {
                 });
             }
         };
+        if size > 0 {
+            if let Err(error) = self.kill_suid_file(&file, cred).await {
+                return Err(write::Fail { error, wcc_data: self.wcc_data(&path, before) });
+            }
+        }
 
         let sync_result = match args.stable {
             write::StableHow::Unstable => Ok(()),
