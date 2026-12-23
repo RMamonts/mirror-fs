@@ -55,11 +55,10 @@ const DEFAULT_SET_ATTR: set_attr::NewAttr = set_attr::NewAttr {
 };
 const MAX_NANOS_IN_SEC: u32 = 999_999_999;
 /// Read/write/execute bits for owner, group, and other
-pub(crate) const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IRWXO;
+pub const MODE_RWX_MASK: u32 = libc::S_IRWXU | libc::S_IRWXG | libc::S_IRWXO;
 
 /// [`MODE_RWX_MASK`] plus setuid, setgid, and sticky bits
-pub(crate) const MODE_FULL_MASK: u32 =
-    MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
+pub const MODE_FULL_MASK: u32 = MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID | libc::S_ISVTX);
 
 /// Monotonic per-instance tag mixed into reported `fs_id` values so separate
 /// exports on the same host filesystem remain distinct to NFS clients.
@@ -276,7 +275,7 @@ impl MirrorFS {
     /// Owner and group for an object created by `caller` in a directory with
     /// metadata `parent`: the caller's uid, and the caller's gid unless the
     /// parent is set-group-ID, in which case the group is inherited from it.
-    pub(crate) fn new_object_owner(caller: &auth::Credentials, parent: &Metadata) -> (u32, u32) {
+    pub fn new_object_owner(caller: &auth::Credentials, parent: &Metadata) -> (u32, u32) {
         let gid = if parent.mode() & libc::S_ISGID != 0 { parent.gid() } else { caller.gid };
         (caller.uid, gid)
     }
