@@ -5,10 +5,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use tokio::sync::RwLock;
 
 use nfs_mamont::auth::Credential;
 use nfs_mamont::consts::nfsv3::{NFS3_COOKIEVERFSIZE, NFS3_CREATEVERFSIZE};
@@ -64,9 +62,39 @@ pub const MODE_FULL_MASK: u32 = MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID |
 /// exports on the same host filesystem remain distinct to NFS clients.
 static NEXT_FS_ID: AtomicU64 = AtomicU64::new(0);
 
+pub(super) const EMPTY_WCC: vfs::WccData = vfs::WccData { before: None, after: None };
+
+#[derive(Debug)]
+pub(super) struct OpError(pub(super) vfs::Error);
+
+impl From<vfs::Error> for OpError {
+    fn from(error: vfs::Error) -> Self {
+        Self(error)
+    }
+}
+
+impl From<std::io::Error> for OpError {
+    fn from(error: std::io::Error) -> Self {
+        Self(MirrorInner::io_error_to_vfs(&error))
+    }
+}
+
+/// A handle resolved to its local path, `lstat` metadata, and NFSv3 attributes.
+pub(super) struct Resolved {
+    pub(super) path: PathBuf,
+    pub(super) meta: Metadata,
+    pub(super) attr: file::Attr,
+}
+
+impl Resolved {
+    pub(super) fn wcc_before(&self) -> Option<file::WccAttr> {
+        Some(MirrorInner::wcc_attr_from_metadata(&self.meta))
+    }
+}
+
 /// A validated directory handle resolved to its host path and pre-operation metadata.
 pub(super) struct DirContext<'a> {
-    pub(super) fs: &'a MirrorFS,
+    pub(super) inner: &'a MirrorInner,
     pub(super) path: PathBuf,
     pub(super) meta: Metadata,
     pub(super) attr: file::Attr,
@@ -86,13 +114,20 @@ impl DirContext<'_> {
     }
 
     pub(super) fn wcc_data(&self) -> vfs::WccData {
-        self.fs.wcc_data(&self.path, self.before)
+        self.inner.wcc_data(&self.path, self.before)
     }
 }
 
 /// A file system implementation that mirrors a local directory.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MirrorFS {
+    pub(super) inner: Arc<MirrorInner>,
+}
+
+/// Shared inner state for [`MirrorFS`], cloned into `spawn_blocking` tasks.
+#[derive(Debug)]
+pub(super) struct MirrorInner {
+    root: PathBuf,
     fsmap: RwLock<FsMap>,
     generation: u64,
     fs_id_tag: u64,
@@ -113,12 +148,20 @@ impl MirrorFS {
         let fs_id_tag = NEXT_FS_ID.fetch_add(1, Ordering::Relaxed) << 32;
         let authorizer: Arc<dyn auth::Authorizer> =
             Arc::new(auth::posix::PosixAuthorizer::new(root_squash));
-        Self { fsmap: RwLock::new(FsMap::new(root)), generation, fs_id_tag, authorizer }
+        Self {
+            inner: Arc::new(MirrorInner {
+                fsmap: RwLock::new(FsMap::new(root.clone())),
+                root,
+                generation,
+                fs_id_tag,
+                authorizer,
+            }),
+        }
     }
 
     /// Returns the root handle.
     pub async fn root_handle(&self) -> file::Handle {
-        self.fsmap.read().await.root_handle()
+        self.inner.fsmap.read().expect("fsmap lock poisoned").root_handle()
     }
 
     /// Sets the backend id this file system is registered under.
@@ -127,9 +170,44 @@ impl MirrorFS {
     /// [`nfs_mamont::ServerContext`] and must be set before any handle is handed
     /// out: it is encoded into the first two bytes of every file handle.
     pub async fn set_backend_id(&self, id: file::BackendId) {
-        self.fsmap.write().await.set_backend_id(id);
+        self.inner.fsmap.write().expect("fsmap lock poisoned").set_backend_id(id);
     }
 
+    /// Returns a handle for a path under the mirror root.
+    pub async fn handle_for_path(&self, path: &Path) -> Result<file::Handle, vfs::Error> {
+        let path = path.to_path_buf();
+        self.run_blocking(move |inner| inner.handle_for_path(&path)).await
+    }
+
+    /// Resolves `cred` (credential mapping + root squash, once) via the
+    /// configured authorizer and stores it for reuse within a single procedure.
+    fn credentials(&self, cred: &Credential) -> auth::Credentials {
+        self.inner.authorizer.map_credentials(cred)
+    }
+
+    async fn run_blocking<F, T>(&self, f: F) -> T
+    where
+        F: FnOnce(&MirrorInner) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        let mut handle = AbortOnDrop(tokio::task::spawn_blocking(move || f(&inner)));
+        (&mut handle.0).await.expect("VFS blocking task panicked")
+    }
+}
+
+/// Aborts a `spawn_blocking` task if the awaiting future is dropped before completion.
+/// Tasks still queued in Tokio's blocking pool are cancelled and drop their captured state without running;
+/// tasks already executing on a blocking thread still run to completion.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl MirrorInner {
     fn write_verifier(&self) -> write::Verifier {
         write::Verifier(self.generation.to_be_bytes())
     }
@@ -141,36 +219,36 @@ impl MirrorFS {
         read_dir::CookieVerifier::new(raw)
     }
 
-    async fn path_for_handle(&self, handle: &file::Handle) -> Result<PathBuf, vfs::Error> {
-        let fsmap = self.fsmap.read().await;
-        fsmap.path_for_handle(handle)
+    fn path_for_handle(&self, handle: &file::Handle) -> Result<PathBuf, vfs::Error> {
+        self.fsmap.read().expect("fsmap lock poisoned").path_for_handle(handle)
     }
 
-    /// Returns a handle for a path under the mirror root.
-    pub async fn handle_for_path(&self, path: &Path) -> Result<file::Handle, vfs::Error> {
-        self.fsmap.write().await.ensure_handle_for_path(path)
-    }
-
-    /// Resolves `cred` (credential mapping + root squash, once) via the
-    /// configured authorizer and stores it for reuse within a single procedure.
-    fn credentials(&self, cred: &Credential) -> auth::Credentials {
-        self.authorizer.map_credentials(cred)
+    fn handle_for_path(&self, path: &Path) -> Result<file::Handle, vfs::Error> {
+        self.fsmap.write().expect("fsmap lock poisoned").ensure_handle_for_path(path)
     }
 
     /// Checks that the resolved caller holds the `access` intent on the object
     /// described by `meta`, returning [`vfs::Error::Access`] if disallowed.
     fn check_access(
         &self,
-        cred: &Credential,
+        creds: &auth::Credentials,
         meta: &Metadata,
         access: auth::Access,
     ) -> Result<(), vfs::Error> {
         let attr = self.attr_from_metadata(meta);
-        if self.authorizer.allows(&self.credentials(cred), &attr, access) {
+        if self.authorizer.allows(creds, &attr, access) {
             Ok(())
         } else {
             Err(vfs::Error::Access)
         }
+    }
+
+    /// Resolves `handle` to its path, `lstat` metadata, and attributes.
+    fn resolve(&self, handle: &file::Handle) -> Result<Resolved, vfs::Error> {
+        let path = self.path_for_handle(handle)?;
+        let meta = Self::metadata(&path)?;
+        let attr = self.attr_from_metadata(&meta);
+        Ok(Resolved { path, meta, attr })
     }
 
     /// Verifies that the resolved caller holds the `access` intent on the
@@ -181,51 +259,47 @@ impl MirrorFS {
     /// "does not exist"-style error before any permission decision is made; such
     /// errors surface as their natural [`vfs::Error`] and must be propagated by
     /// the caller as well. A permission failure is reported as [`vfs::Error::Access`].
-    ///
-    /// This is the base implementation of the `require_*` helpers; prefer one of
-    /// them over calling this directly.
-    async fn require_access(
+    fn resolve_access(
         &self,
-        cred: &Credential,
+        creds: &auth::Credentials,
         handle: &file::Handle,
         access: auth::Access,
-    ) -> Result<(), vfs::Error> {
-        let path = self.path_for_handle(handle).await?;
-        let meta = Self::metadata(&path)?;
-        self.check_access(cred, &meta, access)
+    ) -> Result<Resolved, vfs::Error> {
+        let resolved = self.resolve(handle)?;
+        if !self.authorizer.allows(creds, &resolved.attr, access) {
+            return Err(vfs::Error::Access);
+        }
+        Ok(resolved)
     }
 
     /// Requires [`auth::Access::Read`]: read file data or list a directory.
-    async fn require_read(
+    fn resolve_read(
         &self,
-        cred: &Credential,
+        creds: &auth::Credentials,
         handle: &file::Handle,
-    ) -> Result<(), vfs::Error> {
-        self.require_access(cred, handle, auth::Access::Read).await
+    ) -> Result<Resolved, vfs::Error> {
+        self.resolve_access(creds, handle, auth::Access::Read)
     }
 
     /// Requires [`auth::Access::Modify`]: modify a file's contents or attributes.
-    async fn require_write(
+    fn resolve_write(
         &self,
-        cred: &Credential,
+        creds: &auth::Credentials,
         handle: &file::Handle,
-    ) -> Result<(), vfs::Error> {
-        self.require_access(cred, handle, auth::Access::Modify).await
+    ) -> Result<Resolved, vfs::Error> {
+        self.resolve_access(creds, handle, auth::Access::Modify)
     }
 
-    /// Resolves `handle`, checks if it is a directory and that `cred` holds `access` on it.
-    async fn resolve_dir_for(
+    /// Resolves `handle`, checks if it is a directory and that `creds` holds `access` on it.
+    fn resolve_dir_for(
         &self,
-        cred: &Credential,
+        creds: &auth::Credentials,
         handle: &file::Handle,
         access: auth::Access,
     ) -> Result<DirContext<'_>, DirError> {
-        let path: PathBuf = self
-            .path_for_handle(handle)
-            .await
-            .map_err(|error| DirError { error, wcc: vfs::WccData { before: None, after: None } })?;
-        let meta = Self::metadata(&path)
-            .map_err(|error| DirError { error, wcc: vfs::WccData { before: None, after: None } })?;
+        let path: PathBuf =
+            self.path_for_handle(handle).map_err(|error| DirError { error, wcc: EMPTY_WCC })?;
+        let meta = Self::metadata(&path).map_err(|error| DirError { error, wcc: EMPTY_WCC })?;
         let before = Some(Self::wcc_attr_from_metadata(&meta));
 
         let attr = self.attr_from_metadata(&meta);
@@ -233,26 +307,26 @@ impl MirrorFS {
             return Err(DirError { error, wcc: vfs::WccData { before, after: Some(attr) } });
         }
 
-        if !self.authorizer.allows(&self.credentials(cred), &attr, access) {
+        if !self.authorizer.allows(creds, &attr, access) {
             return Err(DirError {
                 error: vfs::Error::Access,
                 wcc: vfs::WccData { before, after: Some(attr) },
             });
         }
-        Ok(DirContext { fs: self, path, meta, attr, before })
+        Ok(DirContext { inner: self, path, meta, attr, before })
     }
 
     /// Requires the caller to pass the sticky-bit check on `parent` against a
     /// victim with `victim_uid`, building `parent`'s attributes from a directory
     /// [`Metadata`]. Always succeeds when the sticky bit is unset.
-    async fn check_sticky(
+    fn check_sticky(
         &self,
-        cred: &Credential,
+        creds: &auth::Credentials,
         parent_meta: &Metadata,
         victim_uid: u32,
     ) -> Result<(), vfs::Error> {
         let parent_attr = self.attr_from_metadata(parent_meta);
-        if self.authorizer.sticky_allows(&self.credentials(cred), &parent_attr, victim_uid) {
+        if self.authorizer.sticky_allows(creds, &parent_attr, victim_uid) {
             Ok(())
         } else {
             Err(vfs::Error::Permission)
@@ -285,18 +359,17 @@ impl MirrorFS {
     /// the unprivileged caller's groups.
     fn strip_sgid_for_non_dir(
         &self,
-        cred: &Credential,
+        creds: &auth::Credentials,
         default_gid: u32,
         new_attr: &mut set_attr::NewAttr,
     ) {
         if let Some(mode) = new_attr.mode {
-            let creds = self.credentials(cred);
             let gid = new_attr.gid.unwrap_or(default_gid);
-            new_attr.mode = Some(self.authorizer.chmod_mode(&creds, gid, mode));
+            new_attr.mode = Some(self.authorizer.chmod_mode(creds, gid, mode));
         }
     }
 
-    /// Checks whether `cred` is allowed to set `new_attr.uid`/`new_attr.gid` on
+    /// Checks whether `creds` is allowed to set `new_attr.uid`/`new_attr.gid` on
     /// a newly created object of type `file_type` in `dir`, before creating it
     /// on disk.
     fn check_create_chown(
@@ -304,15 +377,14 @@ impl MirrorFS {
         dir: &DirContext<'_>,
         file_type: file::Type,
         new_attr: &set_attr::NewAttr,
-        cred: &Credential,
+        creds: &auth::Credentials,
     ) -> Result<(), vfs::Error> {
         if new_attr.uid.is_none() && new_attr.gid.is_none() {
             return Ok(());
         }
-        let creds = self.credentials(cred);
-        let (uid, gid) = Self::new_object_owner(&creds, &dir.meta);
+        let (uid, gid) = Self::new_object_owner(creds, &dir.meta);
         let prospective = file::Attr { file_type, uid, gid, ..dir.attr };
-        if self.authorizer.chown_allows(&creds, &prospective, new_attr.uid, new_attr.gid) {
+        if self.authorizer.chown_allows(creds, &prospective, new_attr.uid, new_attr.gid) {
             Ok(())
         } else {
             Err(vfs::Error::Permission)
@@ -329,10 +401,9 @@ impl MirrorFS {
         &self,
         parent_meta: &Metadata,
         path: &Path,
-        caller: &Credential,
+        creds: &auth::Credentials,
     ) -> Result<(), vfs::Error> {
-        let creds = self.credentials(caller);
-        let (uid, gid) = Self::new_object_owner(&creds, parent_meta);
+        let (uid, gid) = Self::new_object_owner(creds, parent_meta);
         match Self::lchown(path, Some(uid), Some(gid)) {
             // Unprivileged servers get EPERM on the host and EINVAL for unmapped
             // uids/gids inside a user namespace.
@@ -348,10 +419,10 @@ impl MirrorFS {
     /// Drops set-user/group-ID from `path` after the caller truncated it,
     /// reading current metadata so earlier attribute changes (e.g. `chown`) are
     /// reflected.
-    fn kill_suid(&self, path: &Path, cred: &Credential) -> Result<(), vfs::Error> {
+    fn kill_suid(&self, path: &Path, creds: &auth::Credentials) -> Result<(), vfs::Error> {
         let meta = Self::metadata(path)?;
         let attr = self.attr_from_metadata(&meta);
-        let mode = self.authorizer.mode_after_write(&self.credentials(cred), &attr);
+        let mode = self.authorizer.mode_after_write(creds, &attr);
         if mode == attr.mode {
             return Ok(());
         }
@@ -359,28 +430,27 @@ impl MirrorFS {
     }
 
     /// Drops set-user/group-ID on an already-open regular `file` after a write using already open FD
-    async fn kill_suid_file(
+    fn kill_suid_file(
         &self,
-        file: &tokio::fs::File,
-        cred: &Credential,
+        file: &std::fs::File,
+        creds: &auth::Credentials,
     ) -> Result<(), vfs::Error> {
-        let meta = file.metadata().await.map_err(|error| Self::io_error_to_vfs(&error))?;
+        let meta = file.metadata().map_err(|error| Self::io_error_to_vfs(&error))?;
         let attr = self.attr_from_metadata(&meta);
-        let mode = self.authorizer.mode_after_write(&self.credentials(cred), &attr);
+        let mode = self.authorizer.mode_after_write(creds, &attr);
         if mode == attr.mode {
             return Ok(());
         }
         file.set_permissions(std::fs::Permissions::from_mode(mode & MODE_FULL_MASK))
-            .await
             .map_err(|error| Self::io_error_to_vfs(&error))
     }
 
-    async fn remove_cached_path(&self, path: &Path) {
-        self.fsmap.write().await.remove_path(path);
+    fn remove_cached_path(&self, path: &Path) {
+        self.fsmap.write().expect("fsmap lock poisoned").remove_path(path);
     }
 
-    async fn rename_cached_path(&self, from: &Path, to: &Path) -> Result<(), vfs::Error> {
-        self.fsmap.write().await.rename_path(from, to)
+    fn rename_cached_path(&self, from: &Path, to: &Path) -> Result<(), vfs::Error> {
+        self.fsmap.write().expect("fsmap lock poisoned").rename_path(from, to)
     }
 
     fn ensure_name_allowed(name: &file::Name) -> Result<(), vfs::Error> {
@@ -657,8 +727,8 @@ impl MirrorFS {
 
     /// The path `..` of `dir_path` names: its parent, except at the export root,
     /// which is its own parent so that clients can't walk out of the export.
-    async fn dot_dot_path(&self, dir_path: &Path) -> Result<PathBuf, vfs::Error> {
-        if dir_path == self.exported_root_path().await? {
+    fn dot_dot_path(&self, dir_path: &Path) -> Result<PathBuf, vfs::Error> {
+        if dir_path == self.root {
             Ok(dir_path.to_path_buf())
         } else {
             dir_path.parent().map(PathBuf::from).ok_or(vfs::Error::BadFileHandle)
@@ -667,12 +737,12 @@ impl MirrorFS {
 
     /// Lists `dir_path` for READDIR(PLUS): `.` and `..` first (`std::fs::read_dir`
     /// never returns them), then the other entries sorted by name.
-    async fn list_directory_entries(
+    fn list_directory_entries(
         &self,
         dir_path: &Path,
     ) -> Result<Vec<(file::Name, PathBuf, Metadata)>, vfs::Error> {
         let mut entries = Vec::new();
-        let dot_dot = self.dot_dot_path(dir_path).await?;
+        let dot_dot = self.dot_dot_path(dir_path)?;
         for (name, path) in [(".", dir_path.to_path_buf()), ("..", dot_dot)] {
             let name = file::Name::new(name.to_owned()).map_err(|_| vfs::Error::InvalidArgument)?;
             let metadata = Self::metadata(&path)?;
@@ -692,10 +762,5 @@ impl MirrorFS {
 
         entries[2..].sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
         Ok(entries)
-    }
-
-    async fn exported_root_path(&self) -> Result<PathBuf, vfs::Error> {
-        let root = self.root_handle().await;
-        self.path_for_handle(&root).await
     }
 }

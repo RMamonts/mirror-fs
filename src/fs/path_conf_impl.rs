@@ -1,7 +1,7 @@
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, path_conf};
 
-use super::MirrorFS;
+use super::{MirrorFS, MirrorInner};
 
 impl path_conf::PathConf for MirrorFS {
     async fn path_conf(
@@ -9,10 +9,15 @@ impl path_conf::PathConf for MirrorFS {
         args: path_conf::Args,
         _cred: &Credential,
     ) -> Result<path_conf::Success, path_conf::Fail> {
-        let path = match self.path_for_handle(&args.file).await {
-            Ok(path) => path,
-            Err(error) => return Err(path_conf::Fail { error, file_attr: None }),
-        };
+        self.run_blocking(move |inner| inner.path_conf_sync(args)).await
+    }
+}
+
+impl MirrorInner {
+    fn path_conf_sync(&self, args: path_conf::Args) -> Result<path_conf::Success, path_conf::Fail> {
+        let path = self
+            .path_for_handle(&args.file)
+            .map_err(|error| path_conf::Fail { error, file_attr: None })?;
         Ok(path_conf::Success {
             file_attr: self.file_attr(&path),
             link_max: u32::MAX,

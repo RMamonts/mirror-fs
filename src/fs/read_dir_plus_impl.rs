@@ -4,7 +4,7 @@ use nfs_mamont::vfs::{self, read_dir, read_dir_plus};
 
 use crate::auth;
 
-use super::MirrorFS;
+use super::{MirrorFS, MirrorInner};
 
 impl read_dir_plus::ReadDirPlus for MirrorFS {
     async fn read_dir_plus(
@@ -12,12 +12,22 @@ impl read_dir_plus::ReadDirPlus for MirrorFS {
         args: read_dir_plus::Args,
         cred: &Credential,
     ) -> Result<read_dir_plus::Success, read_dir_plus::Fail> {
+        let creds = self.credentials(cred);
+        self.run_blocking(move |inner| inner.read_dir_plus_sync(args, &creds)).await
+    }
+}
+
+impl MirrorInner {
+    fn read_dir_plus_sync(
+        &self,
+        args: read_dir_plus::Args,
+        creds: &auth::Credentials,
+    ) -> Result<read_dir_plus::Success, read_dir_plus::Fail> {
         let dir = self
-            .resolve_dir_for(cred, &args.dir, auth::Access::Read)
-            .await
+            .resolve_dir_for(creds, &args.dir, auth::Access::Read)
             .map_err(|err| read_dir_plus::Fail { error: err.error, dir_attr: err.wcc.after })?;
 
-        if !self.authorizer.allows(&self.credentials(cred), &dir.attr, auth::Access::Search) {
+        if !self.authorizer.allows(creds, &dir.attr, auth::Access::Search) {
             return Err(read_dir_plus::Fail {
                 error: vfs::Error::Access,
                 dir_attr: Some(dir.attr),
@@ -32,7 +42,7 @@ impl read_dir_plus::ReadDirPlus for MirrorFS {
             });
         }
 
-        let entries = match self.list_directory_entries(&dir.path).await {
+        let entries = match self.list_directory_entries(&dir.path) {
             Ok(entries) => entries,
             Err(error) => return Err(read_dir_plus::Fail { error, dir_attr: Some(dir.attr) }),
         };
@@ -46,7 +56,7 @@ impl read_dir_plus::ReadDirPlus for MirrorFS {
                 break;
             }
             let attr = self.attr_from_metadata(&meta);
-            let handle = match self.handle_for_path(&path).await {
+            let handle = match self.handle_for_path(&path) {
                 Ok(handle) => handle,
                 Err(error) => return Err(read_dir_plus::Fail { error, dir_attr: Some(dir.attr) }),
             };

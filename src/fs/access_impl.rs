@@ -1,7 +1,9 @@
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::access;
 
-use super::MirrorFS;
+use crate::auth;
+
+use super::{MirrorFS, MirrorInner};
 
 impl access::Access for MirrorFS {
     async fn access(
@@ -9,17 +11,20 @@ impl access::Access for MirrorFS {
         args: access::Args,
         cred: &Credential,
     ) -> Result<access::Success, access::Fail> {
-        let path = match self.path_for_handle(&args.file).await {
-            Ok(path) => path,
-            Err(error) => return Err(access::Fail { error, object_attr: None }),
-        };
-        let meta = match Self::metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) => return Err(access::Fail { error, object_attr: None }),
-        };
-        let attr = self.attr_from_metadata(&meta);
         let creds = self.credentials(cred);
-        let granted = self.authorizer.access3(&creds, &attr, args.mask);
-        Ok(access::Success { object_attr: Some(attr), access: granted })
+        self.run_blocking(move |inner| inner.access_sync(args, &creds)).await
+    }
+}
+
+impl MirrorInner {
+    fn access_sync(
+        &self,
+        args: access::Args,
+        creds: &auth::Credentials,
+    ) -> Result<access::Success, access::Fail> {
+        let resolved =
+            self.resolve(&args.file).map_err(|error| access::Fail { error, object_attr: None })?;
+        let granted = self.authorizer.access3(creds, &resolved.attr, args.mask);
+        Ok(access::Success { object_attr: Some(resolved.attr), access: granted })
     }
 }

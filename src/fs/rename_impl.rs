@@ -1,13 +1,11 @@
-use tokio::fs;
+use std::os::unix::fs::MetadataExt;
 
 use nfs_mamont::auth::Credential;
 use nfs_mamont::vfs::{self, rename};
 
-use std::os::unix::fs::MetadataExt;
-
 use crate::auth;
 
-use super::MirrorFS;
+use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
 
 impl rename::Rename for MirrorFS {
     async fn rename(
@@ -15,118 +13,86 @@ impl rename::Rename for MirrorFS {
         args: rename::Args,
         cred: &Credential,
     ) -> Result<rename::Success, rename::Fail> {
+        let creds = self.credentials(cred);
+        self.run_blocking(move |inner| inner.rename_sync(args, &creds)).await
+    }
+}
+
+impl MirrorInner {
+    fn rename_sync(
+        &self,
+        args: rename::Args,
+        creds: &auth::Credentials,
+    ) -> Result<rename::Success, rename::Fail> {
         if matches!(args.from.name.as_str(), "." | "..")
             || matches!(args.to.name.as_str(), "." | "..")
         {
             return Err(rename::Fail {
                 error: vfs::Error::InvalidArgument,
-                from_dir_wcc: vfs::WccData { before: None, after: None },
-                to_dir_wcc: vfs::WccData { before: None, after: None },
+                from_dir_wcc: EMPTY_WCC,
+                to_dir_wcc: EMPTY_WCC,
             });
         }
         let from_dir = self
-            .resolve_dir_for(cred, &args.from.dir, auth::Access::ModifyDir)
-            .await
+            .resolve_dir_for(creds, &args.from.dir, auth::Access::ModifyDir)
             .map_err(|err| rename::Fail {
                 error: err.error,
                 from_dir_wcc: err.wcc,
-                to_dir_wcc: vfs::WccData { before: None, after: None },
+                to_dir_wcc: EMPTY_WCC,
             })?;
-        let to_dir = self
-            .resolve_dir_for(cred, &args.to.dir, auth::Access::ModifyDir)
-            .await
-            .map_err(|err| rename::Fail {
-                error: err.error,
-                from_dir_wcc: from_dir.wcc_data(),
-                to_dir_wcc: err.wcc,
+        let to_dir =
+            self.resolve_dir_for(creds, &args.to.dir, auth::Access::ModifyDir).map_err(|err| {
+                rename::Fail {
+                    error: err.error,
+                    from_dir_wcc: from_dir.wcc_data(),
+                    to_dir_wcc: err.wcc,
+                }
             })?;
 
-        let from_path = from_dir.child_path(&args.from.name);
-        let to_path = to_dir.child_path(&args.to.name);
+        let do_rename = || -> Result<rename::Success, OpError> {
+            let from_path = from_dir.child_path(&args.from.name);
+            let to_path = to_dir.child_path(&args.to.name);
 
-        if from_path == to_path {
-            return Ok(rename::Success {
-                from_dir_wcc: from_dir.wcc_data(),
-                to_dir_wcc: to_dir.wcc_data(),
-            });
-        }
-
-        let from_meta = match Self::metadata(&from_path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                return Err(rename::Fail {
-                    error,
+            if from_path == to_path {
+                return Ok(rename::Success {
                     from_dir_wcc: from_dir.wcc_data(),
                     to_dir_wcc: to_dir.wcc_data(),
                 });
             }
-        };
 
-        if let Err(error) = self.check_sticky(cred, &from_dir.meta, from_meta.uid()).await {
-            return Err(rename::Fail {
-                error,
-                from_dir_wcc: from_dir.wcc_data(),
-                to_dir_wcc: to_dir.wcc_data(),
-            });
-        }
-        // Reparenting a directory modifies its `..` entry, which requires write
-        // permission on the moved directory itself.
-        if from_meta.is_dir() && from_dir.path != to_dir.path {
-            if let Err(error) = self.check_access(cred, &from_meta, auth::Access::Modify) {
-                return Err(rename::Fail {
-                    error,
-                    from_dir_wcc: from_dir.wcc_data(),
-                    to_dir_wcc: to_dir.wcc_data(),
-                });
+            let from_meta = Self::metadata(&from_path)?;
+            self.check_sticky(creds, &from_dir.meta, from_meta.uid())?;
+            // Reparenting a directory modifies its `..` entry, which requires write
+            // permission on the moved directory itself.
+            if from_meta.is_dir() && from_dir.path != to_dir.path {
+                self.check_access(creds, &from_meta, auth::Access::Modify)?;
             }
-        }
 
-        if let Ok(target_meta) = Self::metadata(&to_path) {
-            if let Err(error) = self.check_sticky(cred, &to_dir.meta, target_meta.uid()).await {
-                return Err(rename::Fail {
-                    error,
-                    from_dir_wcc: from_dir.wcc_data(),
-                    to_dir_wcc: to_dir.wcc_data(),
-                });
-            }
-            let compatible = from_meta.is_dir() == target_meta.is_dir();
-            if !compatible {
-                return Err(rename::Fail {
-                    error: vfs::Error::Exist,
-                    from_dir_wcc: from_dir.wcc_data(),
-                    to_dir_wcc: to_dir.wcc_data(),
-                });
-            }
-            if target_meta.is_dir() {
-                if let Ok(mut iter) = std::fs::read_dir(&to_path) {
-                    if iter.next().is_some() {
-                        return Err(rename::Fail {
-                            error: vfs::Error::Exist,
-                            from_dir_wcc: from_dir.wcc_data(),
-                            to_dir_wcc: to_dir.wcc_data(),
-                        });
+            if let Ok(target_meta) = Self::metadata(&to_path) {
+                self.check_sticky(creds, &to_dir.meta, target_meta.uid())?;
+                if from_meta.is_dir() != target_meta.is_dir() {
+                    return Err(vfs::Error::Exist.into());
+                }
+                if target_meta.is_dir() {
+                    if let Ok(mut iter) = std::fs::read_dir(&to_path) {
+                        if iter.next().is_some() {
+                            return Err(vfs::Error::Exist.into());
+                        }
                     }
                 }
+                self.remove_cached_path(&to_path);
             }
-            self.remove_cached_path(&to_path).await;
-        }
 
-        if let Err(error) = fs::rename(&from_path, &to_path).await {
-            return Err(rename::Fail {
-                error: Self::io_error_to_vfs(&error),
-                from_dir_wcc: from_dir.wcc_data(),
-                to_dir_wcc: to_dir.wcc_data(),
-            });
-        }
+            std::fs::rename(&from_path, &to_path)?;
+            self.rename_cached_path(&from_path, &to_path)?;
 
-        if let Err(error) = self.rename_cached_path(&from_path, &to_path).await {
-            return Err(rename::Fail {
-                error,
-                from_dir_wcc: from_dir.wcc_data(),
-                to_dir_wcc: to_dir.wcc_data(),
-            });
-        }
+            Ok(rename::Success { from_dir_wcc: from_dir.wcc_data(), to_dir_wcc: to_dir.wcc_data() })
+        };
 
-        Ok(rename::Success { from_dir_wcc: from_dir.wcc_data(), to_dir_wcc: to_dir.wcc_data() })
+        do_rename().map_err(|OpError(error)| rename::Fail {
+            error,
+            from_dir_wcc: from_dir.wcc_data(),
+            to_dir_wcc: to_dir.wcc_data(),
+        })
     }
 }
