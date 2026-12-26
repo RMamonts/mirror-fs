@@ -33,9 +33,9 @@ async fn register_exports(
         let backend_id = backends.add(fs.clone()).ok_or_else(|| {
             std::io::Error::other(format!("no free backend slot for export {}", export.mount_path))
         })?;
-        fs.set_backend_id(backend_id).await;
+        fs.set_backend_id(backend_id);
 
-        let root_handle = fs.root_handle().await;
+        let root_handle = fs.root_handle();
         mount_service.add_export(vfs_path, root_handle.clone()).await;
         handles.push(root_handle);
     }

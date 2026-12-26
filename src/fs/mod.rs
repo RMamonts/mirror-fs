@@ -160,7 +160,7 @@ impl MirrorFS {
     }
 
     /// Returns the root handle.
-    pub async fn root_handle(&self) -> file::Handle {
+    pub fn root_handle(&self) -> file::Handle {
         self.inner.fsmap.read().expect("fsmap lock poisoned").root_handle()
     }
 
@@ -169,7 +169,7 @@ impl MirrorFS {
     /// The id is assigned by the server when the file system is attached to a
     /// [`nfs_mamont::ServerContext`] and must be set before any handle is handed
     /// out: it is encoded into the first two bytes of every file handle.
-    pub async fn set_backend_id(&self, id: file::BackendId) {
+    pub fn set_backend_id(&self, id: file::BackendId) {
         self.inner.fsmap.write().expect("fsmap lock poisoned").set_backend_id(id);
     }
 

@@ -55,7 +55,7 @@ impl TestContext {
     }
 
     pub async fn root_handle(&self) -> file::Handle {
-        self.fs.root_handle().await
+        self.fs.root_handle()
     }
 
     pub async fn lookup_handle(&self, parent: file::Handle, child_name: &str) -> file::Handle {
