@@ -62,10 +62,10 @@ pub const MODE_FULL_MASK: u32 = MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID |
 /// exports on the same host filesystem remain distinct to NFS clients.
 static NEXT_FS_ID: AtomicU64 = AtomicU64::new(0);
 
-pub(super) const EMPTY_WCC: vfs::WccData = vfs::WccData { before: None, after: None };
+const EMPTY_WCC: vfs::WccData = vfs::WccData { before: None, after: None };
 
 #[derive(Debug)]
-pub(super) struct OpError(pub(super) vfs::Error);
+struct OpError(pub vfs::Error);
 
 impl From<vfs::Error> for OpError {
     fn from(error: vfs::Error) -> Self {
@@ -80,40 +80,40 @@ impl From<std::io::Error> for OpError {
 }
 
 /// A handle resolved to its local path, `lstat` metadata, and NFSv3 attributes.
-pub(super) struct Resolved {
-    pub(super) path: PathBuf,
-    pub(super) meta: Metadata,
-    pub(super) attr: file::Attr,
+struct Resolved {
+    pub path: PathBuf,
+    pub meta: Metadata,
+    pub attr: file::Attr,
 }
 
 impl Resolved {
-    pub(super) fn wcc_before(&self) -> Option<file::WccAttr> {
+    fn wcc_before(&self) -> Option<file::WccAttr> {
         Some(MirrorInner::wcc_attr_from_metadata(&self.meta))
     }
 }
 
 /// A validated directory handle resolved to its host path and pre-operation metadata.
-pub(super) struct DirContext<'a> {
-    pub(super) inner: &'a MirrorInner,
-    pub(super) path: PathBuf,
-    pub(super) meta: Metadata,
-    pub(super) attr: file::Attr,
-    pub(super) before: Option<file::WccAttr>,
+struct DirContext<'a> {
+    pub inner: &'a MirrorInner,
+    pub path: PathBuf,
+    pub meta: Metadata,
+    pub attr: file::Attr,
+    pub before: Option<file::WccAttr>,
 }
 
-pub(super) struct DirError {
-    pub(super) error: vfs::Error,
-    pub(super) wcc: vfs::WccData,
+struct DirError {
+    pub error: vfs::Error,
+    pub wcc: vfs::WccData,
 }
 
 impl DirContext<'_> {
-    pub(super) fn child_path(&self, name: &file::Name) -> PathBuf {
+    fn child_path(&self, name: &file::Name) -> PathBuf {
         let mut child = self.path.clone();
         child.push(name.as_str());
         child
     }
 
-    pub(super) fn wcc_data(&self) -> vfs::WccData {
+    fn wcc_data(&self) -> vfs::WccData {
         self.inner.wcc_data(&self.path, self.before)
     }
 }
@@ -121,12 +121,12 @@ impl DirContext<'_> {
 /// A file system implementation that mirrors a local directory.
 #[derive(Debug, Clone)]
 pub struct MirrorFS {
-    pub(super) inner: Arc<MirrorInner>,
+    inner: Arc<MirrorInner>,
 }
 
 /// Shared inner state for [`MirrorFS`], cloned into `spawn_blocking` tasks.
 #[derive(Debug)]
-pub(super) struct MirrorInner {
+struct MirrorInner {
     root: PathBuf,
     fsmap: RwLock<FsMap>,
     generation: u64,
@@ -349,7 +349,7 @@ impl MirrorInner {
     /// Owner and group for an object created by `caller` in a directory with
     /// metadata `parent`: the caller's uid, and the caller's gid unless the
     /// parent is set-group-ID, in which case the group is inherited from it.
-    pub fn new_object_owner(caller: &auth::Credentials, parent: &Metadata) -> (u32, u32) {
+    fn new_object_owner(caller: &auth::Credentials, parent: &Metadata) -> (u32, u32) {
         let gid = if parent.mode() & libc::S_ISGID != 0 { parent.gid() } else { caller.gid };
         (caller.uid, gid)
     }
