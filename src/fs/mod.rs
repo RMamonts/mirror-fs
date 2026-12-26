@@ -1,3 +1,5 @@
+// #![allow(clippy::result_large_err)]
+
 use std::ffi::CString;
 use std::fs::Metadata;
 use std::io::{self, ErrorKind};
