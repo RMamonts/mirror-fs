@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nfs_mamont::auth::Credential;
@@ -163,7 +163,7 @@ impl MirrorFS {
 
     /// Returns the root handle.
     pub fn root_handle(&self) -> file::Handle {
-        self.inner.fsmap.read().expect("fsmap lock poisoned").root_handle()
+        self.inner.fsmap_read().root_handle()
     }
 
     /// Sets the backend id this file system is registered under.
@@ -172,7 +172,7 @@ impl MirrorFS {
     /// [`nfs_mamont::ServerContext`] and must be set before any handle is handed
     /// out: it is encoded into the first two bytes of every file handle.
     pub fn set_backend_id(&self, id: file::BackendId) {
-        self.inner.fsmap.write().expect("fsmap lock poisoned").set_backend_id(id);
+        self.inner.fsmap_write().set_backend_id(id);
     }
 
     /// Returns a handle for a path under the mirror root.
@@ -221,12 +221,20 @@ impl MirrorInner {
         read_dir::CookieVerifier::new(raw)
     }
 
+    fn fsmap_read(&self) -> RwLockReadGuard<'_, FsMap> {
+        self.fsmap.read().expect("fsmap lock poisoned")
+    }
+
+    fn fsmap_write(&self) -> RwLockWriteGuard<'_, FsMap> {
+        self.fsmap.write().expect("fsmap lock poisoned")
+    }
+
     fn path_for_handle(&self, handle: &file::Handle) -> Result<PathBuf, vfs::Error> {
-        self.fsmap.read().expect("fsmap lock poisoned").path_for_handle(handle)
+        self.fsmap_read().path_for_handle(handle)
     }
 
     fn handle_for_path(&self, path: &Path) -> Result<file::Handle, vfs::Error> {
-        self.fsmap.write().expect("fsmap lock poisoned").ensure_handle_for_path(path)
+        self.fsmap_write().ensure_handle_for_path(path)
     }
 
     /// Checks that the resolved caller holds the `access` intent on the object
@@ -448,11 +456,11 @@ impl MirrorInner {
     }
 
     fn remove_cached_path(&self, path: &Path) {
-        self.fsmap.write().expect("fsmap lock poisoned").remove_path(path);
+        self.fsmap_write().remove_path(path);
     }
 
     fn rename_cached_path(&self, from: &Path, to: &Path) -> Result<(), vfs::Error> {
-        self.fsmap.write().expect("fsmap lock poisoned").rename_path(from, to)
+        self.fsmap_write().rename_path(from, to)
     }
 
     fn ensure_name_allowed(name: &file::Name) -> Result<(), vfs::Error> {
