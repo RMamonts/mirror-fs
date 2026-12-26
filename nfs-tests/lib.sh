@@ -14,9 +14,10 @@ serve() {
 
     # Long runs outlive sudo's timestamp; keep it fresh so cleanup doesn't prompt.
     sudo -v
-    while sleep 60; do sudo -n -v || exit; done &
+    while sleep 60; do sudo -n -v || exit; done </dev/null >/dev/null 2>&1 &
     keepalive=$!
     trap cleanup EXIT
+    unmount_all
 
     local bin=${MIRROR_FS_BIN:-}
     if [ -z "$bin" ]; then
@@ -49,11 +50,18 @@ mount_export() {
     sudo mount -t nfs -o $nfs_opts$2 127.0.0.1:/$1 $root/mnt
 }
 
-cleanup() {
+unmount_all() {
     # Detach lazily if busy: a hard mount left behind a dead server hangs whatever touches it.
     for mnt in $(findmnt -rn -o TARGET | grep "^$root/" | sort -r); do
         sudo umount -f $mnt || sudo umount -l $mnt || true
     done
+}
+
+cleanup() {
+    unmount_all
     [ -n "${server-}" ] && { sudo kill -INT $server 2>/dev/null; wait $server || true; }
-    kill $keepalive 2>/dev/null || true
+    [ -n "${keepalive-}" ] && {
+        pkill -P "$keepalive" 2>/dev/null || true
+        kill "$keepalive" 2>/dev/null || true
+    }
 }
