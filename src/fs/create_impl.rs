@@ -72,8 +72,8 @@ impl MirrorInner {
                 }
                 create::How::Exclusive(verifier) => {
                     match OpenOptions::new().write(true).create_new(true).open(&child_path) {
-                        Ok(_) => {
-                            Self::store_exclusive_verifier(&child_path, &verifier.0);
+                        Ok(file) => {
+                            Self::store_exclusive_verifier(&file, &verifier.0)?;
                             (DEFAULT_SET_ATTR, true)
                         }
                         Err(ref e) if e.kind() == std::io::ErrorKind::AlreadyExists => {

@@ -1,6 +1,6 @@
 use std::ffi::CString;
 use std::fs::Metadata;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -647,14 +647,15 @@ impl MirrorInner {
     }
 
     /// Stores an exclusive create verifier in the file's mtime (per RFC 1813 §3.3.8).
-    fn store_exclusive_verifier(path: &Path, verifier: &[u8; NFS3_CREATEVERFSIZE]) {
+    fn store_exclusive_verifier(
+        file: &std::fs::File,
+        verifier: &[u8; NFS3_CREATEVERFSIZE],
+    ) -> io::Result<()> {
         let sec = u32::from_be_bytes(verifier[0..4].try_into().unwrap());
         let nsec = u32::from_be_bytes(verifier[4..8].try_into().unwrap());
         let time = UNIX_EPOCH + Duration::new(u64::from(sec), nsec);
         let times = std::fs::FileTimes::new().set_modified(time);
-        if let Ok(file) = Self::open_regular(path, std::fs::OpenOptions::new().read(true)) {
-            let _ = file.set_times(times);
-        }
+        file.set_times(times)
     }
 
     /// Checks if an existing file's mtime matches the exclusive create verifier.
