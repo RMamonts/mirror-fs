@@ -163,7 +163,7 @@ impl MirrorFS {
 
     /// Returns the root handle.
     pub fn root_handle(&self) -> file::Handle {
-        self.inner.fsmap_read().root_handle()
+        self.inner.fsmap_read().expect("fsmap lock poisoned").root_handle()
     }
 
     /// Sets the backend id this file system is registered under.
@@ -172,7 +172,7 @@ impl MirrorFS {
     /// [`nfs_mamont::ServerContext`] and must be set before any handle is handed
     /// out: it is encoded into the first two bytes of every file handle.
     pub fn set_backend_id(&self, id: file::BackendId) {
-        self.inner.fsmap_write().set_backend_id(id);
+        self.inner.fsmap_write().expect("fsmap lock poisoned").set_backend_id(id);
     }
 
     /// Returns a handle for a path under the mirror root.
@@ -187,14 +187,23 @@ impl MirrorFS {
         self.inner.authorizer.map_credentials(cred)
     }
 
-    async fn run_blocking<F, T>(&self, f: F) -> T
+    async fn run_blocking<F, T, E>(&self, f: F) -> Result<T, E>
     where
-        F: FnOnce(&MirrorInner) -> T + Send + 'static,
+        F: FnOnce(&MirrorInner) -> Result<T, E> + Send + 'static,
         T: Send + 'static,
+        E: From<vfs::Error> + Send + 'static,
     {
         let inner = Arc::clone(&self.inner);
         let mut handle = AbortOnDrop(tokio::task::spawn_blocking(move || f(&inner)));
-        (&mut handle.0).await.expect("VFS blocking task panicked")
+        match (&mut handle.0).await {
+            Ok(result) => result,
+            Err(err) => {
+                if err.is_panic() {
+                    tracing::error!(error = %err, "VFS blocking task panicked");
+                }
+                Err(E::from(vfs::Error::ServerFault))
+            }
+        }
     }
 }
 
@@ -221,20 +230,26 @@ impl MirrorInner {
         read_dir::CookieVerifier::new(raw)
     }
 
-    fn fsmap_read(&self) -> RwLockReadGuard<'_, FsMap> {
-        self.fsmap.read().expect("fsmap lock poisoned")
+    fn fsmap_read(&self) -> Result<RwLockReadGuard<'_, FsMap>, vfs::Error> {
+        self.fsmap.read().map_err(|_| {
+            tracing::error!("FsMap lock poisoned");
+            vfs::Error::ServerFault
+        })
     }
 
-    fn fsmap_write(&self) -> RwLockWriteGuard<'_, FsMap> {
-        self.fsmap.write().expect("fsmap lock poisoned")
+    fn fsmap_write(&self) -> Result<RwLockWriteGuard<'_, FsMap>, vfs::Error> {
+        self.fsmap.write().map_err(|_| {
+            tracing::error!("FsMap lock poisoned");
+            vfs::Error::ServerFault
+        })
     }
 
     fn path_for_handle(&self, handle: &file::Handle) -> Result<PathBuf, vfs::Error> {
-        self.fsmap_read().path_for_handle(handle)
+        self.fsmap_read()?.path_for_handle(handle)
     }
 
     fn handle_for_path(&self, path: &Path) -> Result<file::Handle, vfs::Error> {
-        self.fsmap_write().ensure_handle_for_path(path)
+        self.fsmap_write()?.ensure_handle_for_path(path)
     }
 
     /// Checks that the resolved caller holds the `access` intent on the object
@@ -455,12 +470,13 @@ impl MirrorInner {
             .map_err(|error| Self::io_error_to_vfs(&error))
     }
 
-    fn remove_cached_path(&self, path: &Path) {
-        self.fsmap_write().remove_path(path);
+    fn remove_cached_path(&self, path: &Path) -> Result<(), vfs::Error> {
+        self.fsmap_write()?.remove_path(path);
+        Ok(())
     }
 
     fn rename_cached_path(&self, from: &Path, to: &Path) -> Result<(), vfs::Error> {
-        self.fsmap_write().rename_path(from, to)
+        self.fsmap_write()?.rename_path(from, to)
     }
 
     fn ensure_name_allowed(name: &file::Name) -> Result<(), vfs::Error> {

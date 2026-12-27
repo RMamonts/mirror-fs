@@ -80,7 +80,7 @@ impl MirrorInner {
                         }
                     }
                 }
-                self.remove_cached_path(&to_path);
+                self.remove_cached_path(&to_path)?;
             }
 
             std::fs::rename(&from_path, &to_path)?;

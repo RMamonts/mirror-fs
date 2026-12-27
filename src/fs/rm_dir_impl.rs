@@ -41,7 +41,7 @@ impl MirrorInner {
             self.check_sticky(creds, &dir.meta, child_meta.uid())?;
 
             std::fs::remove_dir(&child_path)?;
-            self.remove_cached_path(&child_path);
+            self.remove_cached_path(&child_path)?;
 
             Ok(rm_dir::Success { wcc_data: dir.wcc_data() })
         };
