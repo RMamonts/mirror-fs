@@ -5,7 +5,7 @@ use nfs_mamont::vfs::{file, mk_dir};
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl mk_dir::MkDir for MirrorFS {
     async fn mk_dir(

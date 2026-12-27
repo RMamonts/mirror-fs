@@ -5,7 +5,7 @@ use nfs_mamont::vfs::{self, create, file, set_attr};
 
 use crate::auth::{self, Access};
 
-use super::{MirrorFS, MirrorInner, OpError, DEFAULT_SET_ATTR, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError, DEFAULT_SET_ATTR};
 
 impl create::Create for MirrorFS {
     async fn create(

@@ -1,11 +1,11 @@
 use std::os::unix::fs::MetadataExt;
 
 use nfs_mamont::auth::Credential;
-use nfs_mamont::vfs::{self, rename};
+use nfs_mamont::vfs::{self, rename, WccData};
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl rename::Rename for MirrorFS {
     async fn rename(
@@ -34,7 +34,7 @@ impl MirrorInner {
             .map_err(|err| rename::Fail {
                 error: err.error,
                 from_dir_wcc: err.wcc,
-                to_dir_wcc: EMPTY_WCC,
+                to_dir_wcc: WccData::default(),
             })?;
         let to_dir =
             self.resolve_dir_for(creds, &args.to.dir, auth::Access::ModifyDir).map_err(|err| {

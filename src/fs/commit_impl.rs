@@ -3,7 +3,7 @@ use nfs_mamont::vfs::commit;
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl commit::Commit for MirrorFS {
     async fn commit(

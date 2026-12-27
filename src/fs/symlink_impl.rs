@@ -3,7 +3,7 @@ use nfs_mamont::vfs::symlink;
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl symlink::Symlink for MirrorFS {
     async fn symlink(

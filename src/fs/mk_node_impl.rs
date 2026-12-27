@@ -4,7 +4,7 @@ use nfs_mamont::vfs::{self, file, mk_node};
 use crate::auth;
 use crate::fs::MODE_FULL_MASK;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl mk_node::MkNode for MirrorFS {
     async fn mk_node(

@@ -3,7 +3,7 @@ use nfs_mamont::vfs::{self, file, set_attr};
 
 use crate::auth::{self, Access};
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl set_attr::SetAttr for MirrorFS {
     async fn set_attr(

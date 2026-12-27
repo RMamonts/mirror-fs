@@ -12,11 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nfs_mamont::auth::Credential;
 use nfs_mamont::consts::nfsv3::{NFS3_COOKIEVERFSIZE, NFS3_CREATEVERFSIZE};
-use nfs_mamont::vfs;
 use nfs_mamont::vfs::file;
 use nfs_mamont::vfs::read_dir;
 use nfs_mamont::vfs::set_attr;
 use nfs_mamont::vfs::write;
+use nfs_mamont::vfs::{self, WccData};
 
 use crate::auth;
 use crate::fs_map::FsMap;
@@ -63,8 +63,6 @@ pub const MODE_FULL_MASK: u32 = MODE_RWX_MASK | (libc::S_ISUID | libc::S_ISGID |
 /// Monotonic per-instance tag mixed into reported `fs_id` values so separate
 /// exports on the same host filesystem remain distinct to NFS clients.
 static NEXT_FS_ID: AtomicU64 = AtomicU64::new(0);
-
-const EMPTY_WCC: vfs::WccData = vfs::WccData { before: None, after: None };
 
 #[derive(Debug)]
 struct OpError(pub vfs::Error);
@@ -322,9 +320,11 @@ impl MirrorInner {
         handle: &file::Handle,
         access: auth::Access,
     ) -> Result<DirContext<'_>, DirError> {
-        let path: PathBuf =
-            self.path_for_handle(handle).map_err(|error| DirError { error, wcc: EMPTY_WCC })?;
-        let meta = Self::metadata(&path).map_err(|error| DirError { error, wcc: EMPTY_WCC })?;
+        let path: PathBuf = self
+            .path_for_handle(handle)
+            .map_err(|error| DirError { error, wcc: WccData::default() })?;
+        let meta =
+            Self::metadata(&path).map_err(|error| DirError { error, wcc: WccData::default() })?;
         let before = Some(Self::wcc_attr_from_metadata(&meta));
 
         let attr = self.attr_from_metadata(&meta);

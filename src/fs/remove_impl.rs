@@ -5,7 +5,7 @@ use nfs_mamont::vfs::{self, remove};
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl remove::Remove for MirrorFS {
     async fn remove(

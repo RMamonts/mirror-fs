@@ -6,7 +6,7 @@ use nfs_mamont::Buffer;
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, OpError, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner, OpError};
 
 impl<B: 'static + Buffer> write::Write<B> for MirrorFS {
     async fn write(

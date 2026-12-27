@@ -3,7 +3,7 @@ use nfs_mamont::vfs::{self, file, link};
 
 use crate::auth;
 
-use super::{MirrorFS, MirrorInner, EMPTY_WCC};
+use super::{MirrorFS, MirrorInner};
 
 impl link::Link for MirrorFS {
     async fn link(&self, args: link::Args, cred: &Credential) -> Result<link::Success, link::Fail> {
