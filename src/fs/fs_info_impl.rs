@@ -16,9 +16,7 @@ impl fs_info::FsInfo for MirrorFS {
 
 impl MirrorInner {
     fn fs_info_sync(&self, args: fs_info::Args) -> Result<fs_info::Success, fs_info::Fail> {
-        let path = self
-            .path_for_handle(&args.root)
-            .map_err(|error| fs_info::Fail { error, root_attr: None })?;
+        let path = self.path_for_handle(&args.root)?;
         Ok(fs_info::Success {
             root_attr: self.file_attr(&path),
             read_max: READ_WRITE_MAX,

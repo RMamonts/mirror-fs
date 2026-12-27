@@ -27,9 +27,7 @@ impl MirrorInner {
         mut data: B,
         creds: &auth::Credentials,
     ) -> Result<read::Success<B>, read::Fail> {
-        let resolved = self
-            .resolve_read(creds, &args.file)
-            .map_err(|error| read::Fail { error, file_attr: None })?;
+        let resolved = self.resolve_read(creds, &args.file)?;
 
         let do_read = || -> Result<read::Success<B>, OpError> {
             Self::validate_regular(&resolved.attr)?;

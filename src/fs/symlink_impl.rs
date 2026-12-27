@@ -22,8 +22,7 @@ impl MirrorInner {
         args: symlink::Args,
         creds: &auth::Credentials,
     ) -> Result<symlink::Success, symlink::Fail> {
-        Self::ensure_name_allowed(&args.object.name)
-            .map_err(|error| symlink::Fail { error, dir_wcc: EMPTY_WCC })?;
+        Self::ensure_name_allowed(&args.object.name)?;
         let dir = self
             .resolve_dir_for(creds, &args.object.dir, auth::Access::ModifyDir)
             .map_err(|err| symlink::Fail { error: err.error, dir_wcc: err.wcc })?;

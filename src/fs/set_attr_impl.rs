@@ -22,9 +22,7 @@ impl MirrorInner {
         args: set_attr::Args,
         creds: &auth::Credentials,
     ) -> Result<set_attr::Success, set_attr::Fail> {
-        let resolved = self
-            .resolve(&args.file)
-            .map_err(|error| set_attr::Fail { error, wcc_data: EMPTY_WCC })?;
+        let resolved = self.resolve(&args.file)?;
         let before = resolved.wcc_before();
 
         let do_set_attr = || -> Result<set_attr::Success, OpError> {

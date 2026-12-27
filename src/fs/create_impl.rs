@@ -24,8 +24,7 @@ impl MirrorInner {
         args: create::Args,
         creds: &auth::Credentials,
     ) -> Result<create::Success, create::Fail> {
-        Self::ensure_name_allowed(&args.object.name)
-            .map_err(|error| create::Fail { error, wcc_data: EMPTY_WCC })?;
+        Self::ensure_name_allowed(&args.object.name)?;
         let dir = self
             .resolve_dir_for(creds, &args.object.dir, auth::Access::ModifyDir)
             .map_err(|err| create::Fail { error: err.error, wcc_data: err.wcc })?;

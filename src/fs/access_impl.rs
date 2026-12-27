@@ -22,8 +22,7 @@ impl MirrorInner {
         args: access::Args,
         creds: &auth::Credentials,
     ) -> Result<access::Success, access::Fail> {
-        let resolved =
-            self.resolve(&args.file).map_err(|error| access::Fail { error, object_attr: None })?;
+        let resolved = self.resolve(&args.file)?;
         let granted = self.authorizer.access3(creds, &resolved.attr, args.mask);
         Ok(access::Success { object_attr: Some(resolved.attr), access: granted })
     }

@@ -25,7 +25,7 @@ impl MirrorInner {
         creds: &auth::Credentials,
     ) -> Result<rm_dir::Success, rm_dir::Fail> {
         if matches!(args.object.name.as_str(), "." | "..") {
-            return Err(rm_dir::Fail { error: vfs::Error::InvalidArgument, dir_wcc: EMPTY_WCC });
+            return Err(rm_dir::Fail::from_err(vfs::Error::InvalidArgument));
         }
         let dir = self
             .resolve_dir_for(creds, &args.object.dir, auth::Access::ModifyDir)

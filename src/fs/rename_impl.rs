@@ -27,11 +27,7 @@ impl MirrorInner {
         if matches!(args.from.name.as_str(), "." | "..")
             || matches!(args.to.name.as_str(), "." | "..")
         {
-            return Err(rename::Fail {
-                error: vfs::Error::InvalidArgument,
-                from_dir_wcc: EMPTY_WCC,
-                to_dir_wcc: EMPTY_WCC,
-            });
+            return Err(rename::Fail::from_err(vfs::Error::InvalidArgument));
         }
         let from_dir = self
             .resolve_dir_for(creds, &args.from.dir, auth::Access::ModifyDir)

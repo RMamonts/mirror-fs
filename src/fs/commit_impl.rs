@@ -22,9 +22,7 @@ impl MirrorInner {
         args: commit::Args,
         creds: &auth::Credentials,
     ) -> Result<commit::Success, commit::Fail> {
-        let resolved = self
-            .resolve_write(creds, &args.file)
-            .map_err(|error| commit::Fail { error, file_wcc: EMPTY_WCC })?;
+        let resolved = self.resolve_write(creds, &args.file)?;
         let before = resolved.wcc_before();
 
         let do_commit = || -> Result<commit::Success, OpError> {

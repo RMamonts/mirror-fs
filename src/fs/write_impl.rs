@@ -25,9 +25,7 @@ impl MirrorInner {
         args: write::Args<B>,
         creds: &auth::Credentials,
     ) -> Result<write::Success, write::Fail> {
-        let resolved = self
-            .resolve_write(creds, &args.file)
-            .map_err(|error| write::Fail { error, wcc_data: EMPTY_WCC })?;
+        let resolved = self.resolve_write(creds, &args.file)?;
         let before = resolved.wcc_before();
 
         let do_write = || -> Result<write::Success, OpError> {

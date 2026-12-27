@@ -18,11 +18,7 @@ impl MirrorInner {
         args: link::Args,
         creds: &auth::Credentials,
     ) -> Result<link::Success, link::Fail> {
-        Self::ensure_name_allowed(&args.link.name).map_err(|error| link::Fail {
-            error,
-            file_attr: None,
-            dir_wcc: EMPTY_WCC,
-        })?;
+        Self::ensure_name_allowed(&args.link.name)?;
         let dir = self
             .resolve_dir_for(creds, &args.link.dir, auth::Access::ModifyDir)
             .map_err(|err| link::Fail { error: err.error, file_attr: None, dir_wcc: err.wcc })?;

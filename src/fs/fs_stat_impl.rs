@@ -20,9 +20,7 @@ impl fs_stat::FsStat for MirrorFS {
 
 impl MirrorInner {
     fn fs_stat_sync(&self, args: fs_stat::Args) -> Result<fs_stat::Success, fs_stat::Fail> {
-        let path = self
-            .path_for_handle(&args.root)
-            .map_err(|error| fs_stat::Fail { error, root_attr: None })?;
+        let path = self.path_for_handle(&args.root)?;
 
         // Report real stats of export's underlying FS.
         // Some tests rely on `df`, and it hides zero sized FSs in output

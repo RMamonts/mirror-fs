@@ -15,9 +15,7 @@ impl path_conf::PathConf for MirrorFS {
 
 impl MirrorInner {
     fn path_conf_sync(&self, args: path_conf::Args) -> Result<path_conf::Success, path_conf::Fail> {
-        let path = self
-            .path_for_handle(&args.file)
-            .map_err(|error| path_conf::Fail { error, file_attr: None })?;
+        let path = self.path_for_handle(&args.file)?;
         Ok(path_conf::Success {
             file_attr: self.file_attr(&path),
             link_max: u32::MAX,

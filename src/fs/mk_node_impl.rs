@@ -23,8 +23,7 @@ impl MirrorInner {
         args: mk_node::Args,
         creds: &auth::Credentials,
     ) -> Result<mk_node::Success, mk_node::Fail> {
-        Self::ensure_name_allowed(&args.object.name)
-            .map_err(|error| mk_node::Fail { error, dir_wcc: EMPTY_WCC })?;
+        Self::ensure_name_allowed(&args.object.name)?;
         let dir = self
             .resolve_dir_for(creds, &args.object.dir, auth::Access::ModifyDir)
             .map_err(|err| mk_node::Fail { error: err.error, dir_wcc: err.wcc })?;

@@ -15,9 +15,7 @@ impl read_link::ReadLink for MirrorFS {
 
 impl MirrorInner {
     fn read_link_sync(&self, args: read_link::Args) -> Result<read_link::Success, read_link::Fail> {
-        let resolved = self
-            .resolve(&args.file)
-            .map_err(|error| read_link::Fail { error, symlink_attr: None })?;
+        let resolved = self.resolve(&args.file)?;
 
         let do_read_link = || -> Result<read_link::Success, OpError> {
             if !matches!(resolved.attr.file_type, file::Type::Symlink) {
