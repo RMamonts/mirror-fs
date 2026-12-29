@@ -42,7 +42,7 @@ impl MirrorInner {
                     new_attr.mode = Some(mode | libc::S_ISGID);
                 }
             }
-            Self::apply_set_attr(&child_path, &new_attr)?;
+            self.apply_set_attr(&child_path, &new_attr, creds)?;
             let attr = self.attr_from_metadata(&Self::metadata(&child_path)?);
             let handle = self.handle_for_path(&child_path)?;
 

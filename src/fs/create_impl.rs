@@ -92,7 +92,7 @@ impl MirrorInner {
                 self.strip_sgid_for_non_dir(creds, default_gid, &mut apply_attr);
 
                 self.chown_to_caller(&dir.meta, &child_path, creds)?;
-                Self::apply_set_attr(&child_path, &apply_attr)?;
+                self.apply_set_attr(&child_path, &apply_attr, creds)?;
             } else if apply_attr.size.is_some() {
                 let meta = Self::metadata(&child_path)?;
                 if meta.file_type().is_dir() {
@@ -102,8 +102,7 @@ impl MirrorInner {
                     return Err(vfs::Error::InvalidArgument.into());
                 }
                 self.check_access(creds, &meta, Access::Modify)?;
-                Self::apply_set_attr(&child_path, &apply_attr)?;
-                self.kill_suid(&child_path, creds)?;
+                self.apply_set_attr(&child_path, &apply_attr, creds)?;
             }
 
             let attr = self.attr_from_metadata(&Self::metadata(&child_path)?);

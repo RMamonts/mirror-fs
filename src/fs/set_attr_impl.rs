@@ -35,12 +35,7 @@ impl MirrorInner {
                 }
             }
 
-            Self::apply_set_attr(&resolved.path, &new_attr)?;
-            // If server runs with CAP_FSETID (which is usually the case for roo)
-            // it will preserve s*id bits
-            if new_attr.size.is_some() && new_attr.mode.is_none() {
-                self.kill_suid(&resolved.path, creds)?;
-            }
+            self.apply_set_attr(&resolved.path, &new_attr, creds)?;
             Ok(set_attr::Success { wcc_data: self.wcc_data(&resolved.path, before) })
         };
 

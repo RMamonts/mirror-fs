@@ -59,7 +59,7 @@ impl MirrorInner {
                 return Err(std::io::Error::last_os_error().into());
             }
             self.chown_to_caller(&dir.meta, &node_path, creds)?;
-            Self::apply_set_attr(&node_path, &attr)?;
+            self.apply_set_attr(&node_path, &attr, creds)?;
 
             let attr = self.attr_from_metadata(&Self::metadata(&node_path)?);
             let handle = self.handle_for_path(&node_path)?;

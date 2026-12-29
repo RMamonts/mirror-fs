@@ -439,19 +439,6 @@ impl MirrorInner {
         }
     }
 
-    /// Drops set-user/group-ID from `path` after the caller truncated it,
-    /// reading current metadata so earlier attribute changes (e.g. `chown`) are
-    /// reflected.
-    fn kill_suid(&self, path: &Path, creds: &auth::Credentials) -> Result<(), vfs::Error> {
-        let meta = Self::metadata(path)?;
-        let attr = self.attr_from_metadata(&meta);
-        let mode = self.authorizer.mode_after_write(creds, &attr);
-        if mode == attr.mode {
-            return Ok(());
-        }
-        Self::chmod(path, mode)
-    }
-
     /// Drops set-user/group-ID on an already-open regular `file` after a write using already open FD
     fn kill_suid_file(
         &self,
@@ -693,13 +680,22 @@ impl MirrorInner {
     }
 
     /// Applies already-authorized attribute changes from `new_attr` to `path`.
-    fn apply_set_attr(path: &Path, new_attr: &set_attr::NewAttr) -> Result<(), vfs::Error> {
+    fn apply_set_attr(
+        &self,
+        path: &Path,
+        new_attr: &set_attr::NewAttr,
+        creds: &auth::Credentials,
+    ) -> Result<(), vfs::Error> {
         // Order truncate -> chmod -> chown:
         // size before mode so an explicit mode wins over truncate, and
         // chown after mode so the kernel clears set-user/group-ID on chown.
         if let Some(size) = new_attr.size {
             let file = Self::open_regular(path, std::fs::OpenOptions::new().write(true))?;
             file.set_len(size).map_err(|error| Self::io_error_to_vfs(&error))?;
+            // If the server runs with CAP_FSETID (e.g. root), the kernel will preserve s*id bits
+            if new_attr.mode.is_none() {
+                self.kill_suid_file(&file, creds)?;
+            }
         }
 
         if let Some(mode) = new_attr.mode {
