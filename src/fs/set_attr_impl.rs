@@ -36,7 +36,8 @@ impl MirrorInner {
             }
 
             Self::apply_set_attr(&resolved.path, &new_attr)?;
-            // An explicitly requested mode wins over dropping set-user/group-ID.
+            // If server runs with CAP_FSETID (which is usually the case for roo)
+            // it will preserve s*id bits
             if new_attr.size.is_some() && new_attr.mode.is_none() {
                 self.kill_suid(&resolved.path, creds)?;
             }

@@ -694,19 +694,20 @@ impl MirrorInner {
 
     /// Applies already-authorized attribute changes from `new_attr` to `path`.
     fn apply_set_attr(path: &Path, new_attr: &set_attr::NewAttr) -> Result<(), vfs::Error> {
-        // Ownership goes first: on a non-directory the kernel clears
-        // set-user/group-ID on chown, and an explicitly requested mode must win.
-        if new_attr.uid.is_some() || new_attr.gid.is_some() {
-            Self::lchown(path, new_attr.uid, new_attr.gid)?;
+        // Order truncate -> chmod -> chown:
+        // size before mode so an explicit mode wins over truncate, and
+        // chown after mode so the kernel clears set-user/group-ID on chown.
+        if let Some(size) = new_attr.size {
+            let file = Self::open_regular(path, std::fs::OpenOptions::new().write(true))?;
+            file.set_len(size).map_err(|error| Self::io_error_to_vfs(&error))?;
         }
 
         if let Some(mode) = new_attr.mode {
             Self::chmod(path, mode)?;
         }
 
-        if let Some(size) = new_attr.size {
-            let file = Self::open_regular(path, std::fs::OpenOptions::new().write(true))?;
-            file.set_len(size).map_err(|error| Self::io_error_to_vfs(&error))?;
+        if new_attr.uid.is_some() || new_attr.gid.is_some() {
+            Self::lchown(path, new_attr.uid, new_attr.gid)?;
         }
 
         let needs_atime = !matches!(new_attr.atime, set_attr::SetTime::DontChange);
