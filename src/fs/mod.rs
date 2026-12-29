@@ -377,7 +377,7 @@ impl MirrorInner {
         (caller.uid, gid)
     }
 
-    /// Strips `S_ISGID` from `new_attr.mode` when the 
+    /// Strips `S_ISGID` from `new_attr.mode` when the
     /// effective group (`new_attr.gid`, or `default_gid` otherwise) is outside
     /// an unprivileged caller's groups.
     fn sanitize_mode(
@@ -693,6 +693,7 @@ impl MirrorInner {
             let file = Self::open_regular(path, std::fs::OpenOptions::new().write(true))?;
             file.set_len(size).map_err(|error| Self::io_error_to_vfs(&error))?;
             // If the server runs with CAP_FSETID (e.g. root), the kernel will preserve s*id bits
+            // so clear them explicitly
             if new_attr.mode.is_none() {
                 self.kill_suid_file(&file, creds)?;
             }
