@@ -377,10 +377,10 @@ impl MirrorInner {
         (caller.uid, gid)
     }
 
-    /// Strips `S_ISGID` from `new_attr.mode` for a non-directory whose
+    /// Strips `S_ISGID` from `new_attr.mode` when the 
     /// effective group (`new_attr.gid`, or `default_gid` otherwise) is outside
-    /// the unprivileged caller's groups.
-    fn strip_sgid_for_non_dir(
+    /// an unprivileged caller's groups.
+    fn sanitize_mode(
         &self,
         creds: &auth::Credentials,
         default_gid: u32,

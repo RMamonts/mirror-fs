@@ -85,10 +85,7 @@ impl MirrorInner {
         if server_time && !owner && !writable {
             return Err(vfs::Error::Access);
         }
-        if let Some(mode) = new_attr.mode {
-            let gid = new_attr.gid.unwrap_or(attr.gid);
-            new_attr.mode = Some(self.authorizer.chmod_mode(creds, gid, mode));
-        }
+        self.sanitize_mode(creds, attr.gid, new_attr);
         Ok(())
     }
 }

@@ -89,7 +89,7 @@ impl MirrorInner {
             if created {
                 let mut apply_attr = apply_attr;
                 let default_gid = Self::new_object_owner(creds, &dir.meta).1;
-                self.strip_sgid_for_non_dir(creds, default_gid, &mut apply_attr);
+                self.sanitize_mode(creds, default_gid, &mut apply_attr);
 
                 self.chown_to_caller(&dir.meta, &child_path, creds)?;
                 self.apply_set_attr(&child_path, &apply_attr, creds)?;

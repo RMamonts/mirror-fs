@@ -50,7 +50,7 @@ impl MirrorInner {
 
             let mut attr = attr;
             let default_gid = Self::new_object_owner(creds, &dir.meta).1;
-            self.strip_sgid_for_non_dir(creds, default_gid, &mut attr);
+            self.sanitize_mode(creds, default_gid, &mut attr);
 
             let dev = device.map_or(0, |device| libc::makedev(device.major, device.minor));
             let mode = kind | (attr.mode.unwrap_or(0o644) & MODE_FULL_MASK);
