@@ -353,9 +353,9 @@ dependencies = [
 
 [[package]]
 name = "nfs-mamont"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9563219815c836608406a3c85a46f7d7e692a0827a44bcbca44d41d5df67d0c"
+checksum = "a35e0f0d91427c27a840d62a93fb3045714bd746f5b090750c2b22b0f6cbdf2c"
 dependencies = [
  "async-channel",
  "byteorder",
@@ -369,9 +369,9 @@ dependencies = [
 
 [[package]]
 name = "nfs-mamont-util"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d63e199ac7cf22f9e0727cab6d75bee3e4ea2c720773ea1dd4e8e3fffa19ea55"
+checksum = "22393edc9140329baaba8b593bea509d35a0e4679fff160e9cfe3f751cbca67a"
 dependencies = [
  "crossbeam-queue",
  "nfs-mamont",
