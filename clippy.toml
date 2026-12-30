@@ -1,5 +1,4 @@
 large-error-ignored = [
-    "mirror_fs::fs::DirError",
     "nfs_mamont::vfs::get_attr::Fail",
     "nfs_mamont::vfs::set_attr::Fail",
     "nfs_mamont::vfs::lookup::Fail",

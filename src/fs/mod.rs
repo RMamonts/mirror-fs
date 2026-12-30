@@ -312,6 +312,7 @@ impl MirrorInner {
     }
 
     /// Resolves `handle`, checks if it is a directory and that `creds` holds `access` on it.
+    #[allow(clippy::result_large_err)]
     fn resolve_dir_for(
         &self,
         creds: &auth::Credentials,
